@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}出错了 {{ code }}{% endblock %}
+{% block content %}
+<div class="error-page">
+  <p class="code">{{ code }}</p>
+  <h1>请求未被接受</h1>
+  <p class="muted">{{ message }}</p>
+  <p><a class="btn btn-primary" href="{{ url_for('public.index') }}">回到连载首页</a></p>
+</div>
+{% endblock %}

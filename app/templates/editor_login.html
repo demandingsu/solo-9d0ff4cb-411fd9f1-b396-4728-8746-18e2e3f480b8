@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}编辑登录{% endblock %}
+{% block content %}
+<div class="card login-card">
+  <h1 class="page-title" style="text-align:center;">编辑台登录</h1>
+  <p class="page-sub" style="text-align:center;">该实例设置了 EDITOR_PASSWORD，请输入编辑密码。</p>
+  {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+  <form method="post" action="{{ url_for('editor.login_submit') }}">
+    <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
+    <label class="field-label" for="password">编辑密码</label>
+    <input type="password" id="password" name="password" required autofocus>
+    <div style="margin-top:16px;"><button class="btn btn-primary" style="width:100%; justify-content:center;" type="submit">登录</button></div>
+  </form>
+</div>
+{% endblock %}

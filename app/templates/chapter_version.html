@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}{{ cv.chapter_title }} · v{{ cv.version_no }}{% endblock %}
+
+{% block content %}
+<nav class="crumbs">
+  <a href="{{ url_for('public.index') }}">连载首页</a> /
+  {{ cv.chapter_title }} /
+  <span>版本 v{{ cv.version_no }}{% if cv.label %}（{{ cv.label }}）{% endif %}</span>
+</nav>
+
+<article class="card">
+  <div class="article-head">
+    <div class="row">
+      {% if is_current %}
+        <span class="badge badge-current">当前版本 v{{ cv.version_no }}</span>
+      {% else %}
+        <span class="badge badge-old">旧版本 v{{ cv.version_no }}（作者已换新版）</span>
+      {% endif %}
+      {% if is_read %}<span class="badge badge-read">✓ 我已读此版本</span>{% else %}<span class="badge badge-unread">未登记已读</span>{% endif %}
+      <span class="spacer"></span>
+      <span class="small muted">发布时间 {{ cv.created_at }}</span>
+    </div>
+    <h1>{{ cv.title }}</h1>
+    {% if cv.change_note %}<p class="small muted" style="margin:0;">版本说明：{{ cv.change_note }}</p>{% endif %}
+  </div>
+
+  {% if not is_current %}
+    <div class="old-banner">
+      你正在打开<b>作者换版前的旧版本页面</b>。本页地址固定指向 v{{ cv.version_no }}，
+      即使章节已有新版本，在这里点击「标记本版为已读」，登记的仍然是<b>当前打开的这个旧版本</b>；
+      旧版本揭晓的情节会照常计入你的阅读进度。
+    </div>
+  {% endif %}
+  {% if shared %}
+    <div class="flash flash-info">你通过分享链接打开本页；页面内容与解锁状态按<b>你本人浏览器的阅读进度</b>判断，与分享者无关。</div>
+  {% endif %}
+
+  <div class="chapter-body">{{ cv.body | nl2br }}</div>
+
+  <div class="plot-box">
+    <h4>本版揭晓的情节（编辑标注）</h4>
+    {% if plots %}
+      {% for p in plots %}<span class="tag-plot">{{ p.label }}</span>{% endfor %}
+    {% else %}
+      <span class="muted small">编辑尚未为本版标注揭晓情节。</span>
+    {% endif %}
+  </div>
+
+  <div class="read-bar">
+    {% if is_read %}
+      <form method="post" action="{{ url_for('public.unmark_read', version_id=cv.id) }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn btn-danger-ghost" type="submit">撤销已读（本版本）</button>
+      </form>
+      <span class="small muted">撤销后，若本版揭晓的同一情节在你读过的其他版本中也出现，该情节仍然算数。</span>
+    {% else %}
+      <form method="post" action="{{ url_for('public.mark_read', version_id=cv.id) }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn btn-primary" type="submit">✓ 标记本版为已读</button>
+      </form>
+      <span class="small muted">将登记你实际打开的版本：v{{ cv.version_no }}（版本 ID {{ cv.id }}）。</span>
+    {% endif %}
+  </div>
+
+  <div class="share-box">
+    <h4 style="margin:18px 0 8px; font-size:15px;">分享本页</h4>
+    <div class="share-row">
+      <input type="text" id="share-url" readonly value="{{ share_url }}">
+      <button type="button" class="btn btn-secondary btn-sm" data-copy-url="{{ share_url }}" data-copy-target="#share-url">复制链接</button>
+      <a class="btn btn-ghost btn-sm" href="{{ share_url }}">打开分享视图</a>
+    </div>
+    <p class="share-note">原分享链接无需登录账号；任何打开者看到的解锁内容都按其自己的已读记录计算。</p>
+  </div>
+</article>
+
+<section class="card">
+  <h2 style="margin-top:0; font-size:18px;">本章全部版本</h2>
+  <table class="version-switch">
+    <thead>
+      <tr><th>版本</th><th>说明</th><th>我的已读状态</th><th>操作</th></tr>
+    </thead>
+    <tbody>
+      {% for v in other_versions %}
+        <tr class="{{ 'active' if v.id == cv.id }}">
+          <td><strong>v{{ v.version_no }}</strong>{% if v.label %} · {{ v.label }}{% endif %}{% if v.id == cv.current_version_id %} <span class="badge badge-current">当前</span>{% endif %}</td>
+          <td class="small muted">{{ v.created_at }}</td>
+          <td>{% if v.is_read %}<span class="badge badge-read">已读</span>{% else %}<span class="badge badge-unread">未读</span>{% endif %}</td>
+          <td><a href="{{ url_for('public.chapter_version', chapter_id=cv.chapter_id, version_id=v.id) }}">打开此版本</a></td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<p style="text-align:center; margin: 24px 0;">
+  <a class="btn btn-teal" href="{{ url_for('public.character', slug='su-heng') }}">查看苏衡的人物小传 →</a>
+</p>
+{% endblock %}

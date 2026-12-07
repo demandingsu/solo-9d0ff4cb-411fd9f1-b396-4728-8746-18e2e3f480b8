@@ -1,0 +1,20 @@
+[PASS] GET /healthz 200 JSON ok
+[PASS] 静态 CSS 200
+[PASS] 静态 JS 200
+[PASS] 首页 200 且列出苏衡小传
+[PASS] 编辑台 200（默认无密码）
+[PASS] 章节版本编辑页 200
+[PASS] 小传编辑页 200 且带 BIO_PLOTS 数据
+[PASS] 读者A 初始 visible=1
+[PASS] 旧版本页 200 含换版提示与已读按钮
+[PASS] POST read 旧版本 200 created=true
+[PASS] 进度并集含 letter/mask
+[PASS] 登记旧版后苏衡开放 2 段
+[PASS] HTML 下发 p2 标记、不下发 p3
+[PASS] 撤销 c1v1 后 mask 仍由 c2v1 算数
+[PASS] 林晚 mask 段在撤销后仍下发
+[PASS] 读者B 分享页 200 且只见首段
+[PASS] 读者B 分享旧章节页 200
+[PASS] 读者A/B 持有独立 branch_rid cookie
+
+LIVE SMOKE ALL PASS ✅

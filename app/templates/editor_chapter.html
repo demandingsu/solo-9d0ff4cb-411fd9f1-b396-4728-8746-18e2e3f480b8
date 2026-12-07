@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}编辑章节 · {{ chapter.title }}{% endblock %}
+
+{% block content %}
+<nav class="crumbs">
+  <a href="{{ url_for('editor.dashboard') }}">编辑台</a> /
+  <span>{{ chapter.title }} · 版本管理</span>
+</nav>
+
+<h1 class="page-title">{{ chapter.title }}</h1>
+<p class="page-sub">每次保存都会生成一个不可变的新版本行，并把「当前版本」指针切到新版；旧版本页面与已读登记不受影响。</p>
+
+<section class="card">
+  <h2 style="margin-top:0; font-size:19px;">添加新版本（作者换版 / 编辑标注本版揭晓情节）</h2>
+  <form method="post" action="{{ url_for('editor.add_version', chapter_id=chapter.id) }}">
+    <div class="form-grid">
+      <div>
+        <label class="field-label">版本标签</label>
+        <input type="text" name="label" placeholder="例如 作者修订版 / 扩写版">
+      </div>
+      <div>
+        <label class="field-label">版本标题（留空沿用章节标题）</label>
+        <input type="text" name="title" placeholder="{{ chapter.title }}">
+      </div>
+      <div>
+        <label class="field-label">换版说明</label>
+        <input type="text" name="change_note" placeholder="本版相对上一版改了什么">
+      </div>
+    </div>
+    <div style="margin-top:14px;">
+      <label class="field-label">章节正文 *</label>
+      <textarea name="body" rows="10" required placeholder="粘贴本版本章节正文，换行将在读者页保留……"></textarea>
+    </div>
+    <div style="margin-top:14px;">
+      <label class="field-label">本版揭晓的情节（勾选即建立「版本 → 情节」标注）</label>
+      <div class="checkbox-grid">
+        {% for p in plots %}
+          <label class="checkbox-item">
+            <input type="checkbox" name="plot_ids" value="{{ p.id }}">
+            <span>{{ p.label }} <span class="plot-key">({{ p.key }} #{{ p.id }})</span></span>
+          </label>
+        {% else %}
+          <span class="muted small">该作品还没有登记情节，请先回编辑台登记。</span>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="row" style="margin-top:16px;">
+      <button class="btn btn-primary" type="submit">保存新版本</button>
+      <a class="btn btn-secondary" href="{{ url_for('public.chapter_latest', chapter_id=chapter.id) }}" target="_blank">预览当前读者页</a>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2 style="margin-top:0; font-size:19px;">历史版本（{{ versions|length }}）</h2>
+  <table class="data-table">
+    <thead><tr><th>版本</th><th>标签/说明</th><th>揭晓情节</th><th>创建时间</th><th>页面</th></tr></thead>
+    <tbody>
+    {% for v in versions %}
+      <tr>
+        <td><strong>v{{ v.version_no }}</strong>{% if chapter.current_version_id == v.id %} <span class="badge badge-current">当前</span>{% endif %}</td>
+        <td>{{ v.label or '—' }}<br><span class="small muted">{{ v.change_note }}</span></td>
+        <td>
+          {% for p in plots %}{% if p.id in version_plots_map.get(v.id, []) %}<span class="tag-plot">{{ p.label }}</span>{% endif %}{% endfor %}
+        </td>
+        <td class="small">{{ v.created_at }}</td>
+        <td><a class="btn btn-secondary btn-sm" href="{{ url_for('public.chapter_version', chapter_id=chapter.id, version_id=v.id) }}" target="_blank">打开版本页</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

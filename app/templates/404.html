@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}页面不存在{% endblock %}
+{% block content %}
+<div class="error-page">
+  <p class="code">404</p>
+  <h1>这里没有对应的章节版本或小传</h1>
+  <p class="muted">链接可能已失效，或该资源尚未创建。</p>
+  <p><a class="btn btn-primary" href="{{ url_for('public.index') }}">回到连载首页</a></p>
+</div>
+{% endblock %}

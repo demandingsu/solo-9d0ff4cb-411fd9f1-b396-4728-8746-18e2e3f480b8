@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}编辑小传 · {{ char.name }}{% endblock %}
+
+{% block content %}
+<nav class="crumbs">
+  <a href="{{ url_for('editor.dashboard') }}">编辑台</a> /
+  <span>{{ char.name }} · 小传改稿</span>
+</nav>
+
+<div class="row" style="margin-bottom:16px;">
+  <div>
+    <h1 class="page-title">编辑人物小传：{{ char.name }}</h1>
+    <p class="page-sub">每一段都可以单独设定「所需前情」（必须全部读过的情节）。保存时会生成新修订，<b>正文与披露条件在同一事务中一起生效</b>。</p>
+  </div>
+  <span class="spacer"></span>
+  <a class="btn btn-teal" href="{{ url_for('public.character', slug=char.slug) }}" target="_blank">查看读者视角</a>
+</div>
+
+<section class="card">
+  <form method="post" action="{{ url_for('editor.save_bio', character_id=char.id) }}">
+    <div style="margin-bottom:14px;">
+      <label class="field-label">本次修订说明（可选，记入修订历史）</label>
+      <input type="text" name="note" placeholder="例如：调整第三段前情，改由码头大火解锁">
+    </div>
+
+    <div id="bio-rows">
+      {% for p in paragraphs %}
+      <div class="para-editor-row">
+        <div class="para-row-head">
+          <strong class="para-index-label">第 {{ loop.index }} 段</strong>
+          <button type="button" class="btn btn-danger-ghost btn-sm remove-row">删除本段</button>
+        </div>
+        <textarea name="bodies" rows="5" required>{{ p.body }}</textarea>
+        <div class="req-box">
+          <details open>
+            <summary>所需前情（勾选该段披露前读者必须已读的情节；不勾 = 无条件，首段通常不勾）</summary>
+            <div class="checkbox-grid req-checks">
+              {% for plot in plots %}
+              <label class="checkbox-item">
+                <input type="checkbox" name="reqs_{{ loop.index0 }}" value="{{ plot.id }}"
+                       {% if plot.id in p.req_ids %}checked{% endif %}>
+                <span>{{ plot.label }} <span class="plot-key">({{ plot.key }} #{{ plot.id }})</span></span>
+              </label>
+              {% endfor %}
+            </div>
+          </details>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="row">
+      <button type="button" id="add-paragraph" class="btn btn-secondary">＋ 添加一段</button>
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary">保存修订（正文 + 条件一同生效）</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2 style="margin-top:0; font-size:18px;">修订历史</h2>
+  <ul class="rev-list">
+    {% for r in revisions %}
+      <li>
+        <span class="badge {% if char.current_revision_id == r.id %}badge-current{% else %}badge-old{% endif %}">第 {{ r.revision_no }} 版</span>
+        {{ r.created_at }} {% if r.note %}— {{ r.note }}{% endif %}
+        {% if char.current_revision_id == r.id %}<strong>（当前生效）</strong>{% endif %}
+      </li>
+    {% else %}
+      <li class="muted">还没有保存过修订。</li>
+    {% endfor %}
+  </ul>
+  <p class="small muted" style="margin-bottom:0;">说明：保存后读者请求只会拿到当前修订；旧修订保留在数据库中供追溯，不会被部分使用。</p>
+</section>
+
+<script>
+  window.BIO_PLOTS = [
+    {% for plot in plots %}{ "id": {{ plot.id }}, "key": {{ plot.key|tojson }}, "label": {{ plot.label|tojson }} }{% if not loop.last %},{% endif %}{% endfor %}
+  ];
+</script>
+{% endblock %}

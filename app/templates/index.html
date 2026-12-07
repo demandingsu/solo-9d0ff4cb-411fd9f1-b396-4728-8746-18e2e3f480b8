@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}{{ work_cards[0].work.title if work_cards else '分支连载' }} · 雾港分支纪事{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <h1>雾港分支纪事</h1>
+  <p>同一部连载存在多个章节版本，作者会换版、编辑会逐版标明揭晓的情节。人物小传只向读者下发他们确实读到的内容——从首段起逐段核对前情，遇到第一个未满足的条件即停止。</p>
+  <div class="hero-stats">
+    <div class="hero-stat"><b>{{ read_count }}</b><span>我已登记的章节版本</span></div>
+    <div class="hero-stat"><b>{{ known_count }}</b><span>我已读到的情节</span></div>
+  </div>
+</section>
+
+{% for card in work_cards %}
+  <div class="section-title">
+    <h2>{{ card.work.title }}</h2>
+    <span class="hint">{{ card.work.tagline }}</span>
+  </div>
+  {% if card.work.description %}<p class="page-sub">{{ card.work.description }}</p>{% endif %}
+
+  <div class="section-title"><h2>章节与版本</h2><span class="hint">旧版本页面永久保留，打开旧页点「已读」登记的就是那个旧版本</span></div>
+  <div class="chapter-grid">
+    {% for cc in card.chapters %}
+      <article class="card chapter-card">
+        <h3>{{ cc.chapter.title }}</h3>
+        <div class="version-line">
+          {% if cc.current %}
+            <span class="badge badge-current">当前版 v{{ cc.current.version_no }}{% if cc.current.label %} · {{ cc.current.label }}{% endif %}</span>
+            <a class="btn btn-primary btn-sm" href="{{ url_for('public.chapter_latest', chapter_id=cc.chapter.id) }}">阅读最新版</a>
+          {% endif %}
+          <span class="badge {% if cc.read_count > 0 %}badge-read{% else %}badge-unread{% endif %}">已读版本 {{ cc.read_count }}/{{ cc.versions|length }}</span>
+        </div>
+        <div class="version-line">
+          版本：
+          {% for v in cc.versions %}
+            <a href="{{ url_for('public.chapter_version', chapter_id=cc.chapter.id, version_id=v.id) }}">v{{ v.version_no }}{% if v.label %}（{{ v.label }}）{% endif %}</a>{% if not loop.last %} · {% endif %}
+          {% endfor %}
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+
+  <div class="section-title"><h2>人物小传</h2><span class="hint">按你的阅读进度逐段解锁，分享链接也按打开者本人的进度判断</span></div>
+  <div class="char-grid">
+    {% for cc in card.characters %}
+      <article class="card char-card">
+        <a href="{{ url_for('public.character', slug=cc.character.slug) }}">
+          <h3>{{ cc.character.name }}</h3>
+          <div class="role">{{ cc.character.role }}</div>
+          <p class="small muted" style="margin:0 0 10px;">{{ cc.character.summary }}</p>
+          <div class="bio-progress-meta">
+            <span>小传第 {{ cc.revision_no }} 版</span>
+            <span>已开放 {{ cc.visible_count }}/{{ cc.total }} 段</span>
+          </div>
+          <div class="progress-track"><div class="progress-bar" style="width: {{ (cc.visible_count / cc.total * 100) if cc.total else 0 }}%"></div></div>
+          <div style="margin-top:12px;"><span class="btn btn-teal btn-sm">打开人物小传 →</span></div>
+        </a>
+      </article>
+    {% endfor %}
+  </div>
+{% endfor %}
+
+{% if not work_cards %}
+  <div class="card"><p>还没有任何作品。请前往 <a href="{{ url_for('editor.dashboard') }}">编辑台</a> 创建。</p></div>
+{% endif %}
+{% endblock %}

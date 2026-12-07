@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# SQLite 数据库与 WAL 文件（Docker Compose 挂载 ./data）
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# 本地环境
+.env

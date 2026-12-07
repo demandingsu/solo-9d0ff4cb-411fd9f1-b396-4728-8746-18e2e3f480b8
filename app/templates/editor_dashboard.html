@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}编辑台 · 雾港分支纪事{% endblock %}
+
+{% block content %}
+<div class="row" style="margin-bottom:18px;">
+  <div>
+    <h1 class="page-title">编辑台</h1>
+    <p class="page-sub">标明每个章节版本揭晓的情节；为小传逐段设定所需前情；修改小传时正文与条件一同生效。</p>
+  </div>
+  <span class="spacer"></span>
+  {% if editor_password_enabled %}
+    <form method="post" action="{{ url_for('editor.logout') }}"><button class="btn btn-secondary btn-sm" type="submit">退出编辑登录</button></form>
+  {% else %}
+    <span class="badge badge-old">演示模式：编辑功能未设密码（可用 EDITOR_PASSWORD 开启）</span>
+  {% endif %}
+</div>
+
+{% for wd in work_data %}
+<section class="card">
+  <h2 style="margin-top:0;">作品：{{ wd.work.title }} <span class="small muted">（slug: {{ wd.work.slug }}，ID {{ wd.work.id }}）</span></h2>
+
+  <details class="card" style="box-shadow:none; background:#faf6ec;">
+    <summary style="cursor:pointer; font-weight:700;">登记新情节（可被章节版本揭晓、可作为小传前情）</summary>
+    <form method="post" action="{{ url_for('editor.create_plot') }}" style="margin-top:14px;">
+      <input type="hidden" name="work_id" value="{{ wd.work.id }}">
+      <div class="form-grid">
+        <div>
+          <label class="field-label">情节 key（英文稳定标识，可留空自动生成）</label>
+          <input type="text" name="key" placeholder="例如 knife-revealed">
+        </div>
+        <div>
+          <label class="field-label">情节名称（读者可见的揭晓标注）*</label>
+          <input type="text" name="label" required placeholder="例如 林晚是内线">
+        </div>
+        <div>
+          <label class="field-label">说明（可选）</label>
+          <input type="text" name="description" placeholder="一句话描述">
+        </div>
+        <div style="align-self:end;"><button class="btn btn-primary" type="submit">登记情节</button></div>
+      </div>
+    </form>
+    <div style="margin-top:12px;">
+      {% for p in wd.plots %}<span class="tag-plot">{{ p.label }} <span class="plot-key" style="color:#9a917c;">[{{ p.key }}#{{ p.id }}]</span></span>{% endfor %}
+    </div>
+  </details>
+
+  <details class="card" style="box-shadow:none; background:#faf6ec; margin-top:12px;">
+    <summary style="cursor:pointer; font-weight:700;">新建章节</summary>
+    <form method="post" action="{{ url_for('editor.create_chapter') }}" style="margin-top:14px;">
+      <input type="hidden" name="work_id" value="{{ wd.work.id }}">
+      <div class="form-grid">
+        <div>
+          <label class="field-label">章节标题 *</label>
+          <input type="text" name="title" required placeholder="例如 第四章 潮声">
+        </div>
+        <div>
+          <label class="field-label">章节 slug（可留空）</label>
+          <input type="text" name="slug" placeholder="ch4">
+        </div>
+        <div style="align-self:end;"><button class="btn btn-primary" type="submit">创建章节并写首版</button></div>
+      </div>
+    </form>
+  </details>
+
+  <h3 style="margin:22px 0 10px;">章节与版本</h3>
+  <table class="data-table">
+    <thead><tr><th>章节</th><th>版本</th><th>揭晓情节</th><th>读者页 / 编辑</th></tr></thead>
+    <tbody>
+    {% for cd in wd.chapters %}
+      {% for v in cd.versions %}
+        <tr>
+          {% if loop.first %}
+          <td rowspan="{{ cd.versions|length }}">
+            <strong>{{ cd.chapter.title }}</strong><br>
+            <span class="small muted">ID {{ cd.chapter.id }} · ord {{ cd.chapter.ord }}</span><br>
+            <a class="btn btn-ghost btn-sm" style="margin-top:6px;" href="{{ url_for('editor.chapter_editor', chapter_id=cd.chapter.id) }}">管理版本 / 换版</a>
+          </td>
+          {% endif %}
+          <td>v{{ v.version_no }} {% if v.label %}<span class="badge {% if cd.chapter.current_version_id == v.id %}badge-current{% else %}badge-old{% endif %}">{{ v.label }}</span>{% endif %}
+              {% if cd.chapter.current_version_id == v.id %}<span class="badge badge-current">当前</span>{% endif %}</td>
+          <td class="small">
+            {% for p in wd.plots %}
+              {% if p.id in cd.plot_map.get(v.id, []) %}<span class="tag-plot">{{ p.label }}</span>{% endif %}
+            {% endfor %}
+          </td>
+          <td>
+            <a class="btn btn-secondary btn-sm" href="{{ url_for('public.chapter_version', chapter_id=cd.chapter.id, version_id=v.id) }}" target="_blank">打开旧/新版页</a>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="muted">该章节还没有版本，请先进入管理页添加。</td></tr>
+      {% endfor %}
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <details class="card" style="box-shadow:none; background:#faf6ec; margin-top:16px;">
+    <summary style="cursor:pointer; font-weight:700;">新建人物小传</summary>
+    <form method="post" action="{{ url_for('editor.create_character') }}" style="margin-top:14px;">
+      <input type="hidden" name="work_id" value="{{ wd.work.id }}">
+      <div class="form-grid">
+        <div>
+          <label class="field-label">角色姓名 *</label>
+          <input type="text" name="name" required placeholder="例如 陈阿婆">
+        </div>
+        <div>
+          <label class="field-label">slug（可留空）</label>
+          <input type="text" name="slug" placeholder="chen-apo">
+        </div>
+        <div>
+          <label class="field-label">身份标签</label>
+          <input type="text" name="role" placeholder="例如 灯塔守夜人">
+        </div>
+        <div>
+          <label class="field-label">一句话简介</label>
+          <input type="text" name="summary">
+        </div>
+        <div style="align-self:end;"><button class="btn btn-primary" type="submit">创建并撰写小传</button></div>
+      </div>
+    </form>
+  </details>
+
+  <h3 style="margin:22px 0 10px;">人物小传</h3>
+  <table class="data-table">
+    <thead><tr><th>角色</th><th>当前修订</th><th>段落数</th><th>读者页 / 编辑</th></tr></thead>
+    <tbody>
+    {% for ccd in wd.characters %}
+      <tr>
+        <td><strong>{{ ccd.character.name }}</strong><br><span class="small muted">{{ ccd.character.role }} · slug {{ ccd.character.slug }}</span></td>
+        <td>{% if ccd.revision %}第 {{ ccd.revision.revision_no }} 版{% if ccd.revision.note %}（{{ ccd.revision.note }}）{% endif %}{% else %}<span class="muted">尚未保存</span>{% endif %}</td>
+        <td>{{ ccd.paragraph_count }}</td>
+        <td>
+          <a class="btn btn-secondary btn-sm" href="{{ url_for('public.character', slug=ccd.character.slug) }}" target="_blank">读者视角</a>
+          <a class="btn btn-teal btn-sm" href="{{ url_for('editor.bio_editor', character_id=ccd.character.id) }}">逐段编辑 / 设定前情</a>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+
+{% if not work_data %}
+  <div class="card">
+    <form method="post" action="{{ url_for('editor.create_work') }}">
+      <div class="form-grid">
+        <div><label class="field-label">作品 slug</label><input type="text" name="slug" placeholder="my-serial"></div>
+        <div><label class="field-label">作品标题 *</label><input type="text" name="title" required></div>
+        <div style="align-self:end;"><button class="btn btn-primary" type="submit">创建第一部作品</button></div>
+      </div>
+    </form>
+  </div>
+{% endif %}
+{% endblock %}

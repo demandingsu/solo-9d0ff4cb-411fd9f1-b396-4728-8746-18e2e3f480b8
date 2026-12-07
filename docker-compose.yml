@@ -1,0 +1,29 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: branch-serial-web:latest
+    container_name: branch-serial-web
+    ports:
+      - "8000:8000"
+    environment:
+      # SQLite 数据库文件（章节版本 + 已读记录），持久化到宿主机 ./data
+      DATABASE_PATH: /data/serial.db
+      # 生产部署请通过 .env 或环境变量覆盖
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-me}
+      # 留空 => 编辑台直接可用（演示/内网）；设置后编辑写操作需要密码登录或 X-Editor-Token
+      EDITOR_PASSWORD: ${EDITOR_PASSWORD:-}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=5); sys.exit(0 if r.status==200 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
