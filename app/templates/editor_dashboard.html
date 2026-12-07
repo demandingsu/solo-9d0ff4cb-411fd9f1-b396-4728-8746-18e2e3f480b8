@@ -77,7 +77,8 @@
           </td>
           {% endif %}
           <td>v{{ v.version_no }} {% if v.label %}<span class="badge {% if cd.chapter.current_version_id == v.id %}badge-current{% else %}badge-old{% endif %}">{{ v.label }}</span>{% endif %}
-              {% if cd.chapter.current_version_id == v.id %}<span class="badge badge-current">当前</span>{% endif %}</td>
+              {% if cd.chapter.current_version_id == v.id and not v.retracted_at %}<span class="badge badge-current">当前</span>{% endif %}
+              {% if v.retracted_at %}<span class="badge badge-retracted">已撤下</span>{% endif %}</td>
           <td class="small">
             {% for p in wd.plots %}
               {% if p.id in cd.plot_map.get(v.id, []) %}<span class="tag-plot">{{ p.label }}</span>{% endif %}

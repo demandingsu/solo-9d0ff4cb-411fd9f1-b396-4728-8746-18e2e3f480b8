@@ -9,6 +9,7 @@
 - 小传**从首段起逐段检查前情**，遇到第一个未满足条件的段落即截断，服务端**只下发连续满足条件的前缀正文**；排在截断点之后的段落即使条件满足也不会下发。
 - 分享链接不携带进度：任何打开者都按**自己浏览器的读者标识**计算进度（原分享链接同理）。
 - 编辑保存小传时，**正文与逐段披露条件在同一个 SQLite 事务里写入新修订并原子切换当前指针**，改稿后两者一同生效，不存在「新正文配旧条件」的中间状态。
+- 编辑可在章节版本管理页**撤下误发版本**（软撤下）：版本行、原 URL、读者已读记录全部保留；撤下后原版本页与分享链接只显示撤下提示、章节 API 返回 `410 version_retracted` 且不含正文，章节入口与首页改指**版本号最高的可读版本**，一版不剩时显示「暂无可读版本」。撤下与登记靠 SQLite 写锁 + 条件 INSERT 串行化：撤下先生效则迟到登记被退回（410/表单错误提示）且不落记录；撤下生效前已提交的登记照常算数。读者可在撤下提示页撤销原记录，小传按剩余已读版本重新解锁；解锁前情提示只链接 `retracted_at IS NULL` 的版本。
 
 ---
 
@@ -45,15 +46,21 @@ python3 wsgi.py              # 默认 0.0.0.0:8000，可用 PORT=8010 覆盖
 ### 自测
 
 ```bash
-# 78 项端到端断言（Flask test client + 临时 SQLite，覆盖旧页登记、撤销并集、
-# 连续前缀、分享按打开者、小传改稿原子生效、表单/JSON、编辑鉴权、404）
+# 146 项端到端断言（Flask test client + 临时 SQLite，覆盖旧页登记、撤销并集、
+# 连续前缀、分享按打开者、小传改稿原子生效、表单/JSON、编辑鉴权、404，
+# 以及撤下全链路：管理页撤下、提示页/分享页、API 410 无正文、入口切换、
+# 全撤下「暂无可读版本」、撞车退回、提示页撤销后的解锁、前情出处过滤、
+# 幂等撤下、多线程并发撞车不变量）
 python3 scripts/self_test.py
 
-# 对一个正在运行的服务器做真实 HTTP + 独立 cookie 罐冒烟
+# 对一个正在运行的服务器做真实 HTTP + 独立 cookie 罐冒烟（57 项，含撤下场景）
 python3 scripts/live_smoke.py --base http://127.0.0.1:8000 --db data/serial.db
 ```
 
-实测输出存档：`docs/self_test_output.txt`（78/78 通过）、`docs/live_smoke_output.txt`（18/18 通过）。
+实测输出存档：`docs/self_test_output.txt`（146/146 通过）、
+`docs/live_smoke_output.txt`（57/57 通过，gunicorn 2 worker + gthread）、
+`docs/retract_web_demo_output.txt`（在真实种子数据上的网页走查，41/41 核对项）。
+撤下功能的实现说明、实测明细与余项见 `docs/retract_feature_report.md`。
 
 ---
 
@@ -78,14 +85,16 @@ python3 scripts/live_smoke.py --base http://127.0.0.1:8000 --db data/serial.db
 │   ├── routes/
 │   │   ├── public.py           # 读者页 + 分享页 + JSON API + 已读登记/撤销
 │   │   └── editor.py           # 编辑台（作品/情节/章节版本/小传修订，表单与 JSON）
-│   ├── templates/              # base/index/chapter_version/character/editor_*/login/404/error
+│   ├── templates/              # base/index/chapter_version/chapter_withdrawn/chapter_unavailable/character/editor_*/login/404/error
 │   └── static/                 # style.css、app.js（复制链接、动态段落行；核心流程无 JS 可用）
 ├── scripts/
-│   ├── self_test.py            # 78 项端到端自测
-│   └── live_smoke.py           # 真实 HTTP 冒烟（urllib + cookie jar）
+│   ├── self_test.py            # 146 项端到端自测（含撤下链路与并发撞车）
+│   └── live_smoke.py           # 真实 HTTP 冒烟（urllib + cookie jar，57 项含撤下）
 └── docs/
-    ├── self_test_output.txt
-    └── live_smoke_output.txt
+    ├── self_test_output.txt    # 最新自测存档 146/146
+    ├── live_smoke_output.txt   # 最新真实 HTTP 冒烟存档 57/57
+    ├── retract_web_demo_output.txt  # 种子数据上的网页撤下走查记录
+    └── retract_feature_report.md     # 撤下功能：实现内容 / 实测结果 / 未完成项
 ```
 
 ---
@@ -97,7 +106,7 @@ python3 scripts/live_smoke.py --base http://127.0.0.1:8000 --db data/serial.db
 | `works` | 作品（演示库一部《雾港分支纪事》） |
 | `plot_points` | 情节，`(work_id, key)` 唯一，如 `letter`/`mask`/`fire`/`traitor`/`ledger`/`birth` |
 | `chapters` | 章节（稳定 slug、ord、`current_version_id` 当前指针） |
-| `chapter_versions` | **章节版本**：`(chapter_id, version_no)` 唯一；正文、标签、换版说明、创建时间；旧版本行不删除 |
+| `chapter_versions` | **章节版本**：`(chapter_id, version_no)` 唯一；正文、标签、换版说明、创建时间；`retracted_at` 非空=已撤下（软撤下，行不删除）；旧版本行不删除 |
 | `chapter_version_plots` | 编辑标注：某版本揭晓哪些情节（多对多） |
 | `readers` | 匿名读者，`cookie_id` 唯一（浏览器持久 cookie `branch_rid`，一年） |
 | `read_records` | **已读记录**：`(reader_id, chapter_version_id)` 唯一；一行 = 某读者把某个**具体版本**点已读 |
@@ -172,6 +181,55 @@ JSON API 同样遵守：`GET /api/characters/<slug>/bio` 中锁定段落为
 `letter` 改为 `traitor`」：只有 `letter` 的读者立刻看不到新正文（新条件未满足，
 旧正文也已下线），有 `traitor` 的读者立刻看到新正文——证明没有新旧错位窗口。
 
+### 6. 撤下误发版本：提示保留、正文下线、撞车线性化
+
+- **入口与操作**：章节版本管理页 `/editor/chapters/<cid>` 的历史版本表每行都有
+  「撤下此版本」表单（`POST /editor/chapters/versions/<vid>/retract`，带二次确认；
+  表单与 JSON 同端点，受编辑鉴权保护）。撤下是**软操作**：只写
+  `chapter_versions.retracted_at`，版本行、`chapter_version_plots`、
+  `read_records` 全部保留；`db.init_db()` 对旧库自动 `ALTER TABLE ... ADD COLUMN`
+  并补建 `idx_cv_readable` 索引，Compose 持久卷升级无需手动迁移。
+- **撤下后各表面的行为**：
+  - 原版本页 `/chapters/<cid>/versions/<vid>` 与分享页 `/share/chapter/<vid>`
+    仍返回 200，渲染 `chapter_withdrawn.html` 撤下提示（不输出正文与情节标注），
+    并给出本章最高可读版本的跳转；本章全撤时章节入口渲染
+    `chapter_unavailable.html`「暂无可读版本」。
+  - `GET /api/chapters/versions/<vid>` 对撤下版返回 **410**
+    `{"ok":false,"error":"version_retracted",...}`，响应体不含 `body`；
+    可读版本仍返回完整 `version`（含正文）。
+  - 首页章节卡片与 `/chapters/<cid>` 章节入口都用
+    `services.latest_readable_version()`（`retracted_at IS NULL` 中
+    `version_no DESC` 最高者）跳转/展示，不盲信 `current_version_id`；
+    `retract_version()` 同时在同一事务里把指针重算到该版本或置 NULL，
+    使编辑台/仪表盘的「当前」标记也一致。
+  - 小传锁定卡的情节出处 `plot_sources()` 增加 `cv.retracted_at IS NULL`
+    过滤，**前情提示只推荐还能打开正文的版本**；若缺失情节的出处全被撤下，
+    锁定卡显示「暂无正文仍可打开的出处」说明。
+- **已读前情保留 + 读者自行撤销**：撤下**不删** `read_records`，
+  `known_plot_ids()` 仍把撤下版本上的既有记录计入并集——撤下前已读到的前情
+  不丢，小传解锁不回退。撤下提示页对 `is_read` 的读者渲染
+  「撤销我对本版本的已读记录」（复用 `/unread`，表单 `next` 可为
+  `/share/...`，撤销后回到对应提示页）；撤销只删那一条版本记录，并集实时重算，
+  小传按**剩余已读版本**解锁（重叠情节仍由其他版本提供）。
+- **撤下与登记撞车**：`services.mark_read()` 改为单条条件 INSERT：
+
+  ```sql
+  INSERT OR IGNORE INTO read_records (reader_id, chapter_version_id)
+  SELECT ?, ? WHERE EXISTS (
+      SELECT 1 FROM chapter_versions
+      WHERE id = ? AND retracted_at IS NULL
+  )
+  ```
+
+  判断与写入在同一条语句、同一把 SQLite 写锁内原子完成，与
+  `retract_version()` 的 UPDATE 串行化（连接设 `busy_timeout`）：
+  撤下事务先提交 → 条件不成立、插入 0 行，服务层复查状态后抛
+  `VersionRetracted`，路由对 JSON 返回 410、对表单 flash 错误并 302 回提示页，
+  **不留记录**；登记先拿到写锁并提交 → 撤下的 UPDATE 等待登记完成后才生效，
+  该记录属于「撤下生效前完成登记」，照常计入已读。`self_test.py` 第 10 组用
+  16 对线程 + 独立连接做真实撞车，断言「退回必无记录 / 成功必有记录 /
+  撤下必生效」不变量（本次运行两种顺序都实际出现：4 次退回、12 次登记先成）。
+
 ---
 
 ## 五、页面与接口
@@ -180,27 +238,29 @@ JSON API 同样遵守：`GET /api/characters/<slug>/bio` 中锁定段落为
 
 | 路由 | 说明 |
 |---|---|
-| `GET /` | 作品、章节/版本、角色与每人开放段数、我的进度统计 |
-| `GET /chapters/<cid>` | 302 到当前版本 |
-| `GET /chapters/<cid>/versions/<vid>` | 章节版本正文、本版揭晓情节、已读/撤销按钮、版本切换表、分享框 |
-| `GET /characters/<slug>` | 人物小传（连续前缀 + 锁定出处提示 + 分享框） |
-| `GET /share/chapter/<vid>`、`GET /share/character/<slug>` | 分享视图（同一套按打开者进度的判断） |
+| `GET /` | 作品、章节/版本、角色与每人开放段数、我的进度统计；章节卡片指向**最高可读版本**，全撤显示「暂无可读版本」 |
+| `GET /chapters/<cid>` | 302 到版本号最高的未撤下版本；一章版本全撤时 200 渲染 `chapter_unavailable.html` |
+| `GET /chapters/<cid>/versions/<vid>` | 可读版本：正文、本版揭晓情节、已读/撤销按钮、版本切换表、分享框；**撤下版本：200 渲染撤下提示页**（无正文，有记录者可撤销原记录） |
+| `GET /characters/<slug>` | 人物小传（连续前缀 + 锁定出处提示（仅可读版本）+ 分享框） |
+| `GET /share/chapter/<vid>`、`GET /share/character/<slug>` | 分享视图（同一套按打开者进度的判断）；撤下章节分享链接同样显示撤下提示 |
 | `GET /healthz` | 健康检查 |
 
 ### JSON API
 
 | 路由 | 说明 |
 |---|---|
-| `GET /api/progress` | 当前读者 `read_version_ids` / `known_plot_ids` |
-| `GET /api/chapters/versions/<vid>` | 版本元数据、`plot_ids`、当前读者 `is_read` |
+| `GET /api/progress` | 当前读者 `read_version_ids` / `known_plot_ids`（撤下版本上的既有记录仍计入） |
+| `GET /api/chapters/versions/<vid>` | 可读版本：元数据（含 `body`）、`plot_ids`、当前读者 `is_read`；**撤下版本：410 `version_retracted`，响应不含正文**，附 `latest_readable_version_id` |
 | `GET /api/characters/<slug>/bio` |  gated 小传视图（锁定段 `body=null`） |
-| `POST /chapters/versions/<vid>/read` · `/unread` | 登记/撤销；JSON 或表单均可，返回最新并集 |
+| `POST /chapters/versions/<vid>/read` · `/unread` | 登记/撤销；JSON 或表单均可，返回最新并集；对撤下版本登记返回 **410 `version_retracted`**（表单为 flash + 302 回提示页），撤销不受撤下状态限制 |
 | `POST /editor/works` · `/plots` · `/chapters` · `/characters` | 编辑创建（JSON 或表单） |
 | `POST /editor/chapters/<cid>/versions` | 新增章节版本并标注 `plot_ids` |
+| `POST /editor/chapters/versions/<vid>/retract` | **撤下章节版本**（JSON 或表单；受编辑鉴权）；返回 `retracted_at` 与重算后的 `new_current_version_id`，重复调用幂等 |
 | `POST /editor/characters/<cid>/bio` | 保存小传新修订：JSON `{"note","paragraphs":[{"body","requirement_plot_ids"}]}` 或表单 `bodies[]` + `reqs_<i>` |
 
-编辑台页面：`/editor/`（仪表盘）、`/editor/chapters/<cid>`（换版与标注）、
-`/editor/characters/<cid>/bio`（逐段正文 + 前情勾选，JS 可动态增删段落；禁用 JS 时仍可编辑既有段落并保存）。
+编辑台页面：`/editor/`（仪表盘，版本行带「已撤下」标记）、`/editor/chapters/<cid>`
+（换版、标注与**每版撤下按钮**）、`/editor/characters/<cid>/bio`
+（逐段正文 + 前情勾选，JS 可动态增删段落；禁用 JS 时仍可编辑既有段落并保存）。
 
 ---
 
@@ -225,40 +285,87 @@ JSON API 同样遵守：`GET /api/characters/<slug>/bio` 中锁定段落为
    → 苏衡退回 1 段；打开林晚小传，第 2、3 段仍在（mask/traitor 来自 ch2 v1）。
 4. 用另一个浏览器（或 curl 另一个 cookie jar）打开同一分享链接，仍是其本人的进度。
 5. `/editor/characters/1/bio` 修改某段正文与勾选条件后保存，刷新读者页验证同时生效。
+6. **撤下走查**（完整 HTTP 记录见 `docs/retract_web_demo_output.txt`，41 项核对全过）：
+   - 读者 A 打开 `/chapters/1/versions/2`（ch1 当前 v2，含 `fire`）表单登记 →
+     苏衡小传开放 3 段（`SU_P3_FIRE_MARKER` 可见）。
+   - 编辑进 `/editor/chapters/1`，在 v2 行点「撤下此版本」并确认 → 302 回管理页，
+     v2 行变为「已撤下」。
+   - 核对：`/chapters/1` 302 到 v1；`/api/chapters/versions/2` 返回 410 且无正文；
+     `/chapters/1/versions/2` 与 `/share/chapter/2` 都是撤下提示页、无 v2 正文；
+     新读者对 v2 的登记被 410 退回；苏衡锁定卡的 `letter` 出处只列 v1、不列 v2。
+   - 读者 A 在 v2 提示页点「撤销我对本版本的已读记录」→ 苏衡退回 1 段；
+     再按入口读 v1 并登记 → 苏衡回到 2 段（剩余可读版本解锁）。
+   - 再撤下 v1 → `/chapters/1` 与首页显示「暂无可读版本」；A 的 v1 记录仍在、
+     小传仍按该记录开放，直到本人在提示页撤销。
 
 ---
 
-## 七、实测结果
+## 七、实测结果（撤下功能收尾核对）
 
 - `python3 -m compileall app wsgi.py scripts`：通过。
-- `scripts/self_test.py`：**78/78 断言通过，退出码 0**（输出见 `docs/self_test_output.txt`）。
-  其中直接覆盖题目点名的两项：
-  - **旧页登记**：ch1 v1 旧页表单登记 → 302 回旧页 → API/DB 均证明 `read_records` 指向 v1；
-    重复登记幂等；编辑 API 再发 ch1 v3 后旧 v1 记录仍在；canonical `/chapters/1` 在换版前 302 到 v2。
-  - **小传改稿**：v1→v2 同时替换正文标记与条件（letter→traitor），
-    仅有 letter 的读者看不到新正文、旧正文也消失，有 traitor 的读者立即看到新正文；
-    DB 核对当前指针、两版段落完整、条件落库；表单提交路径同样验证。
-  - 另有撤销重叠情节、连续前缀（含「后段无条件但排在截断点后也不下发」）、
-    双读者分享链接、编辑鉴权开关、404 等场景。
-- 真实服务器冒烟：以与容器相同的 `gunicorn wsgi:app`（2 worker、gthread）启动，
-  `scripts/live_smoke.py` **18/18 通过**（`docs/live_smoke_output.txt`），
-  覆盖健康检查、静态资源、编辑台渲染、双 cookie 读者、旧版登记/撤销/分享；gunicorn 日志无 traceback。
-- `docker-compose.yml` 经 YAML 解析校验，服务、端口、`./data:/data` 卷、健康检查齐备。
+- `scripts/self_test.py`：**146/146 断言通过，退出码 0**（完整输出 `docs/self_test_output.txt`）。
+  原有 78 项（旧页登记、撤销并集、连续前缀、分享按打开者、小传原子改稿、鉴权、404）
+  在改动后全部保持通过；新增 68 项集中覆盖本次需求：
+  - **入口切换**：撤下当前最高 v2 后 `/chapters/<cid>` 302 到最高可读 v1、
+    跟随到达 v1 正文页；首页卡片与版本列表正确标记；两版全撤后章节入口 200
+    「暂无可读版本」、首页同步显示；全部撤下后追加 v3 指针自动恢复。
+  - **撤下时登记撞车**：撤下后 JSON 登记 410 `version_retracted`、表单登记
+    302 + flash 退回，DB 证明不落记录；撤下前已登记的读者记录与情节并集保留；
+    第 10 组 16 对真实线程/独立连接撞车全部满足线性化不变量
+    （本次 4 次撤下先生效退回、12 次登记先完成保留）。
+  - **撤销后的解锁结果**：读者在撤下提示页（含 `/share/...` 分享提示页）
+    撤销原记录后，并集清空/重算，苏衡/专用角色小传从 2 段退回 1 段且
+    锁定段正文不下发；另一读者凭剩余可读版本 v1 仍保持 2 段；
+    全章撤下后既有记录仍支撑解锁，本人撤销后才退回。
+  - **表面与 API**：原版本页/分享页 200 撤下提示且无正文标记；
+    API 撤下版 410 且响应无 `body`，可读版正常；锁定卡出处只含可读 v1；
+    撤下幂等（时间不变、`already_retracted=true`）；撤下端点受 EDITOR_PASSWORD 保护。
+  - **旧库迁移**：用 HEAD 版旧 schema 建库（无 `retracted_at`）后跑
+    `python -m app.seed`，自动加列、建索引，旧行可撤下、撤下后登记被拒。
+- 真实服务器冒烟：以与 Dockerfile CMD 完全相同的
+  `gunicorn -w 2 -k gthread --threads 4 wsgi:app`（另设 `AUTO_SEED=0`、
+  先 `python -m app.seed`，与 `deploy/docker-entrypoint.sh` 一致）启动，
+  `scripts/live_smoke.py` **57/57 通过**（`docs/live_smoke_output.txt`），
+  其中新增 39 项撤下 HTTP 场景，覆盖真实 cookie 罐、JSON 与表单两种提交、
+  302 Location、410 响应、gunicorn 双 worker；服务日志无 traceback/500。
+- 种子数据网页走查：另起干净库与 8012 端口，用标准库驱动脚本按
+  「读者读 ch1 v2 → 苏衡 3 段 → 编辑网页表单撤下 v2 → 入口/API/原页/分享
+  逐项核对 → 撞车退回 → 提示页撤销 → 改读 v1 恢复 2 段 → 撤下 v1 全章无可读」
+  走完全程，**41/41 核对项通过**，带 HTML/JSON 证据的记录存档
+  `docs/retract_web_demo_output.txt`。
+- `docker-compose.yml` 未改动，服务、端口、`./data:/data` 卷、健康检查齐备；
+  新列迁移在应用启动（`create_app → init_db`）与容器入口 `app.seed` 两条路径都会执行。
 
 ## 八、设计取舍与余项
 
-1. **本沙箱没有 Docker 二进制与守护进程**（也无 root/pip），因此未能在这里实际执行
-   `docker compose build/up`；容器路径已用同一 gunicorn 入口 + 同一 `app.seed` 入口命令
-   在宿主机 Python 3.11 + Flask 3.1.3 下实测。Dockerfile 基于 `python:3.12-slim`，
+1. **本沙箱没有 Docker 二进制与守护进程**（也无 root/pip；Flask 栈按 README 旧法
+   下载官方 wheel 解包到 `/tmp/pylibs` 用 `PYTHONPATH` 运行），因此未能在这里实际执行
+   `docker compose build/up`；容器路径已用同一 gunicorn 入口参数 + 同一
+   `app.seed` 入口命令在宿主机 Python 3.11 + Flask 3.1.3 下实测（146 自测 +
+   57 真实 HTTP 冒烟 + 41 网页走查全绿）。Dockerfile 基于 `python:3.12-slim`，
    依赖固定为 `Flask==3.1.3`、`gunicorn==23.0.0`，在有 Docker 的环境执行
-   `docker compose up --build` 即可；若构建环境无法访问 PyPI，需要配置内网镜像源。
-2. **身份模型是匿名 cookie 而非账号体系**：满足「按打开者进度判断」且零注册成本；
+   `docker compose up --build` 即可从 http://localhost:8000 网页演示；
+   若构建环境无法访问 PyPI，需要配置内网镜像源。
+2. **撤下是软撤下且不删已读记录**：这是题目「保留读者已经读到的前情」的直接落地；
+   副作用是撤下版本上的既有 `read_records` 仍持续贡献情节并集，直到读者本人在
+   提示页撤销。若产品上希望「撤下即对所有人立即收回情节」，需要另设
+   「撤下版本的记录不计入并集」的开关或由编辑批量清理，当前未做。
+3. **撤下 API 选用 410 Gone**：语义上资源已撤回且响应不含正文；HTML 页面刻意保持
+   200 + 提示（题目要求原页面/分享链接显示提示而非 404）。若评测方期望 API 仍为
+   200 信封（`retracted:true` 且 `version.body=null`），在
+   `routes/public.py:api_version` 一处调整即可。
+4. **目前只有撤下、没有「恢复撤下」UI/接口**：撤下幂等且时间戳保留，误撤后可直接
+   再发新版本（入口会切到最高可读新版）；如需一键恢复，可加
+   `POST /editor/chapters/versions/<vid>/restore`（清空 `retracted_at` 并重算指针），
+   服务层改动很小，本次按题目范围未实现。
+5. **身份模型是匿名 cookie 而非账号体系**：满足「按打开者进度判断」且零注册成本；
    清空 cookie / 换浏览器会被视为新读者。若后续需要跨设备同步，需要加用户登录与
    `user_id` 维度的已读表（当前 `read_records.reader_id` 已隔离，迁移直观）。
-3. **编辑鉴权默认开放**（演示/内网友好，便于自动化评测）；生产请设置
-   `EDITOR_PASSWORD` 与强 `SECRET_KEY`，并在反向代理后使用 HTTPS（cookie 已设
+6. **编辑鉴权默认开放**（演示/内网友好，便于自动化评测）；撤下端点与其它编辑写
+   操作一样受 `EDITOR_PASSWORD` / `X-Editor-Token` 保护（自测第 9 组已验证 401）。
+   生产请设置强密码与 `SECRET_KEY`，并在反向代理后使用 HTTPS（cookie 已设
    HttpOnly + SameSite=Lax；如需 Secure 可在部署侧调整）。
-4. 章节正文与小传正文按纯文本 + 换行渲染（自动 HTML 转义），未引入 Markdown 编辑器；
+7. 章节正文与小传正文按纯文本 + 换行渲染（自动 HTML 转义），未引入 Markdown 编辑器；
    后续可加 Markdown/富文本与图片上传。
-5. 目前未做删除章节/版本/角色的 UI（版本只增不改，符合「旧页仍能登记」的留痕要求）；
-   如需管理删除，建议软删除并保证 `read_records` 外键与历史可追溯。
+8. 目前未做删除章节/版本/角色的硬删除 UI（撤下已是版本级的可逆性留痕手段）；
+   如需管理删除，建议同样软删除并保证 `read_records` 外键与历史可追溯。

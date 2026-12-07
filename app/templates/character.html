@@ -49,7 +49,7 @@
         </p>
         {% if hint %}
           <div class="locked-hints">
-            <div class="small" style="color:#8a7f66;">去读包含对应情节的章节版本（读毕点「标记本版为已读」）：</div>
+            <div class="small" style="color:#8a7f66;">去读包含对应情节的章节版本（读毕点「标记本版为已读」；只推荐正文仍可打开的版本）：</div>
             {% for h in hint %}
               <div class="locked-hint-item">
                 <span class="badge badge-old">情节出处</span>
@@ -58,6 +58,10 @@
                 </a>
               </div>
             {% endfor %}
+          </div>
+        {% elif view.blocked_requirements %}
+          <div class="small" style="color:#8a7f66; margin-top:12px;">
+            对应情节的章节版本均已撤下，暂时没有正文仍可打开的出处；待编辑发布或恢复可读版本后再回来解锁。
           </div>
         {% endif %}
       </div>

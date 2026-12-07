@@ -10,6 +10,7 @@ from functools import wraps
 
 from flask import (
     Blueprint,
+    abort,
     current_app,
     flash,
     jsonify,
@@ -282,6 +283,35 @@ def add_version(chapter_id: int):
         )
     flash(f"新版本已保存，本版揭晓情节已标明；读者打开旧版本仍可登记已读", "success")
     return redirect(url_for("editor.chapter_editor", chapter_id=chapter_id))
+
+
+@bp.post("/chapters/versions/<int:version_id>/retract")
+@editor_required
+def retract_version(version_id: int):
+    """撤下误发的章节版本：原链接保留为撤下提示页，正文停止下发。
+
+    表单提交后回到该章版本管理页；JSON/API 提交返回撤下结果
+    （含重算后的章节最高可读版本指针）。
+    """
+    db = get_db()
+    try:
+        result = services.retract_version(db, version_id)
+    except services.NotFound:
+        if wants_json() or request.is_json:
+            return jsonify({"ok": False, "error": "version_not_found"}), 404
+        abort(404)
+
+    if wants_json() or request.is_json:
+        return jsonify({"ok": True, **result})
+
+    flash(
+        f"已撤下 v{result['version_no']}：原版本页与分享链接改为撤下提示、章节 API 不再返回正文；"
+        f"章节入口与首页已指向版本号最高的可读版本"
+        + ("；本章已无可读版本，读者入口显示「暂无可读版本」"
+           if result["new_current_version_id"] is None else "。"),
+        "success",
+    )
+    return redirect(url_for("editor.chapter_editor", chapter_id=result["chapter_id"]))
 
 
 @bp.post("/characters")

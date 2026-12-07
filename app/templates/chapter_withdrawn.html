@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}版本 v{{ cv.version_no }} 已撤下 · {{ cv.chapter_title }}{% endblock %}
+
+{% block content %}
+<nav class="crumbs">
+  <a href="{{ url_for('public.index') }}">连载首页</a> /
+  <a href="{{ url_for('public.chapter_latest', chapter_id=cv.chapter_id) }}">{{ cv.chapter_title }}</a> /
+  <span>版本 v{{ cv.version_no }} · 已撤下</span>
+</nav>
+
+<article class="card">
+  <div class="article-head">
+    <div class="row">
+      <span class="badge badge-retracted">已撤下版本 v{{ cv.version_no }}{% if cv.label %}（{{ cv.label }}）{% endif %}</span>
+      {% if is_read %}
+        <span class="badge badge-read">✓ 你曾登记已读此版本</span>
+      {% else %}
+        <span class="badge badge-unread">未登记已读</span>
+      {% endif %}
+      <span class="spacer"></span>
+      <span class="small muted">撤下时间 {{ cv.retracted_at }}</span>
+    </div>
+    <h1>{{ cv.title }}</h1>
+  </div>
+
+  <div class="retract-banner" role="alert">
+    <strong>该章节版本已被编辑撤下。</strong><br>
+    本页是撤下提示页：版本正文与本版揭晓标注不再提供，章节 API 也不再返回该版正文；
+    原分享链接打开后同样只显示本提示。撤下生效之后不再接受对本版本的新已读登记；
+    只有在撤下生效前已经完成的登记才算已读，你当时读到的前情会继续保留在阅读进度中。
+  </div>
+
+  {% if shared %}
+    <div class="flash flash-info">你通过分享链接打开本页；页面提示与解锁状态按<b>你本人浏览器的阅读记录</b>判断，与分享者无关。</div>
+  {% endif %}
+
+  <div class="read-bar">
+    {% if is_read %}
+      <form method="post" action="{{ url_for('public.unmark_read', version_id=cv.id) }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn btn-danger-ghost" type="submit">撤销我对本版本的已读记录</button>
+      </form>
+      <span class="small muted">
+        撤销后，掌握的情节按<b>其余已读版本</b>重新取并集，人物小传只按剩余已读版本解锁；
+        若同一情节在其他仍可打开正文的版本中也揭晓，该情节仍然算数。
+      </span>
+    {% else %}
+      <span class="small muted">
+        你没有本版本的已读记录；版本撤下后，迟到的登记请求会被退回。可前往本章当前可读版本继续阅读。
+      </span>
+    {% endif %}
+  </div>
+
+  <div class="retract-next">
+    {% if latest %}
+      <a class="btn btn-primary"
+         href="{{ url_for('public.chapter_version', chapter_id=cv.chapter_id, version_id=latest.id) }}">
+        前往本章当前可读版本 v{{ latest.version_no }}{% if latest.label %}（{{ latest.label }}）{% endif %} →
+      </a>
+      <a class="btn btn-secondary" href="{{ url_for('public.chapter_latest', chapter_id=cv.chapter_id) }}">
+        章节入口（自动指向最高可读版本）
+      </a>
+    {% else %}
+      <div class="locked-card" style="width:100%;">
+        <span class="lock-icon">📭</span>
+        <h3>本章暂无可读版本</h3>
+        <p style="margin:0; max-width:560px; margin-inline:auto;">
+          该章的所有版本均已撤下，暂时没有可以打开正文的版本；已读记录与已获得的前情仍按读者本人进度保留。
+        </p>
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="share-box">
+    <h4 style="margin:18px 0 8px; font-size:15px;">分享本页（原链接现在显示撤下提示）</h4>
+    <div class="share-row">
+      <input type="text" id="share-url" readonly value="{{ share_url }}">
+      <button type="button" class="btn btn-secondary btn-sm" data-copy-url="{{ share_url }}" data-copy-target="#share-url">复制链接</button>
+      <a class="btn btn-ghost btn-sm" href="{{ share_url }}">打开分享视图</a>
+    </div>
+    <p class="share-note">链接地址不变；任何打开者看到的都是撤下提示，其小传解锁仍按自己的已读记录计算。</p>
+  </div>
+</article>
+
+<p style="text-align:center; margin: 24px 0;">
+  <a class="btn btn-secondary" href="{{ url_for('public.index') }}">← 返回连载首页</a>
+</p>
+{% endblock %}

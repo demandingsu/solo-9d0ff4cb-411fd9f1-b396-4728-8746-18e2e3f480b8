@@ -82,10 +82,10 @@
     <tbody>
       {% for v in other_versions %}
         <tr class="{{ 'active' if v.id == cv.id }}">
-          <td><strong>v{{ v.version_no }}</strong>{% if v.label %} · {{ v.label }}{% endif %}{% if v.id == cv.current_version_id %} <span class="badge badge-current">当前</span>{% endif %}</td>
+          <td><strong>v{{ v.version_no }}</strong>{% if v.label %} · {{ v.label }}{% endif %}{% if v.id == cv.current_version_id and not v.retracted_at %} <span class="badge badge-current">当前</span>{% endif %}{% if v.retracted_at %} <span class="badge badge-retracted">已撤下</span>{% endif %}</td>
           <td class="small muted">{{ v.created_at }}</td>
           <td>{% if v.is_read %}<span class="badge badge-read">已读</span>{% else %}<span class="badge badge-unread">未读</span>{% endif %}</td>
-          <td><a href="{{ url_for('public.chapter_version', chapter_id=cv.chapter_id, version_id=v.id) }}">打开此版本</a></td>
+          <td><a href="{{ url_for('public.chapter_version', chapter_id=cv.chapter_id, version_id=v.id) }}">{% if v.retracted_at %}查看撤下提示{% else %}打开此版本{% endif %}</a></td>
         </tr>
       {% endfor %}
     </tbody>

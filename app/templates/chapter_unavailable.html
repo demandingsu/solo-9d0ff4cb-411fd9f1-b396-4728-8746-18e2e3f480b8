@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ chapter.title }} · 暂无可读版本{% endblock %}
+
+{% block content %}
+<nav class="crumbs">
+  <a href="{{ url_for('public.index') }}">连载首页</a> /
+  <span>{{ chapter.title }}</span>
+</nav>
+
+<article class="card" style="text-align:center; padding:52px 24px;">
+  <span class="lock-icon" style="font-size:42px; display:block; margin-bottom:10px;">📭</span>
+  <h1 style="margin:6px 0 4px;">{{ chapter.title }}</h1>
+  <p class="page-sub">章节入口按版本号最高的可读版本跳转。</p>
+
+  <div class="retract-banner" role="alert" style="text-align:left; max-width:640px; margin:20px auto;">
+    <strong>暂无可读版本。</strong>
+    本章的全部章节版本都已被编辑撤下，正文暂时无法打开，章节 API 也不返回任何版本正文。
+    读者此前的已读记录与已经读到的前情仍按其本人浏览器进度保留，可在对应版本的撤下提示页撤销原记录。
+  </div>
+
+  <div class="row" style="justify-content:center; margin-top:20px;">
+    <a class="btn btn-secondary" href="{{ url_for('public.index') }}">← 返回连载首页</a>
+    <a class="btn btn-ghost" href="{{ url_for('editor.chapter_editor', chapter_id=chapter.id) }}">前往版本管理</a>
+  </div>
+</article>
+{% endblock %}

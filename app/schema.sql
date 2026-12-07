@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS chapters (
     UNIQUE (work_id, slug)
 );
 
--- 章节版本：作者换版后旧版本行保留，旧分享页仍可访问、仍可登记已读
+-- 章节版本：作者换版后旧版本行保留，旧分享页仍可访问、仍可登记已读。
+-- retracted_at 非空表示编辑已撤下该误发版本：行与历史已读记录保留，
+-- 原版本页/分享页改为撤下提示，正文不再下发，也不再接受新的已读登记。
 CREATE TABLE IF NOT EXISTS chapter_versions (
     id            INTEGER PRIMARY KEY,
     chapter_id    INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS chapter_versions (
     title         TEXT NOT NULL,
     body          TEXT NOT NULL DEFAULT '',
     change_note   TEXT NOT NULL DEFAULT '',
+    retracted_at  TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (chapter_id, version_no)
 );
@@ -111,6 +114,7 @@ CREATE TABLE IF NOT EXISTS bio_paragraph_requirements (
 CREATE INDEX IF NOT EXISTS idx_plot_work          ON plot_points(work_id);
 CREATE INDEX IF NOT EXISTS idx_chapter_work      ON chapters(work_id);
 CREATE INDEX IF NOT EXISTS idx_cv_chapter        ON chapter_versions(chapter_id);
+CREATE INDEX IF NOT EXISTS idx_cv_readable       ON chapter_versions(chapter_id, retracted_at, version_no DESC);
 CREATE INDEX IF NOT EXISTS idx_cvp_plot           ON chapter_version_plots(plot_id);
 CREATE INDEX IF NOT EXISTS idx_rr_reader          ON read_records(reader_id);
 CREATE INDEX IF NOT EXISTS idx_rr_version         ON read_records(chapter_version_id);

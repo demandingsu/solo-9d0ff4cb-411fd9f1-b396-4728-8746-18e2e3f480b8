@@ -21,11 +21,24 @@ def connect(db_path: str) -> sqlite3.Connection:
 
 
 def init_db(db_path: str) -> None:
-    """建表（幂等）。"""
+    """建表（幂等），并对旧版数据库做轻量列迁移。"""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
+        # 旧库（撤下功能上线前）的 chapter_versions 没有 retracted_at。
+        # 必须先补列再执行 schema.sql——脚本里的复合索引会引用该列，
+        # 否则在旧表上 CREATE INDEX 会报 no such column。
+        existing_cols = {row["name"] for row in conn.execute("PRAGMA table_info(chapter_versions)")}
+        if existing_cols and "retracted_at" not in existing_cols:
+            conn.execute("ALTER TABLE chapter_versions ADD COLUMN retracted_at TEXT")
+            conn.commit()
+
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+        # 兜底：若上表步骤因任何原因未加列（例如更老的中间状态），这里再补一次
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(chapter_versions)")}
+        if "retracted_at" not in columns:
+            conn.execute("ALTER TABLE chapter_versions ADD COLUMN retracted_at TEXT")
         conn.commit()
     finally:
         conn.close()

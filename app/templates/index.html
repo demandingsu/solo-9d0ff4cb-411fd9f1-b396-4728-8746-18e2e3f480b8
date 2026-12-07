@@ -18,22 +18,25 @@
   </div>
   {% if card.work.description %}<p class="page-sub">{{ card.work.description }}</p>{% endif %}
 
-  <div class="section-title"><h2>章节与版本</h2><span class="hint">旧版本页面永久保留，打开旧页点「已读」登记的就是那个旧版本</span></div>
+  <div class="section-title"><h2>章节与版本</h2><span class="hint">旧版本页面永久保留；撤下的版本只显示提示、不再提供正文，章节入口自动指向版本号最高的可读版本</span></div>
   <div class="chapter-grid">
     {% for cc in card.chapters %}
       <article class="card chapter-card">
         <h3>{{ cc.chapter.title }}</h3>
         <div class="version-line">
-          {% if cc.current %}
-            <span class="badge badge-current">当前版 v{{ cc.current.version_no }}{% if cc.current.label %} · {{ cc.current.label }}{% endif %}</span>
-            <a class="btn btn-primary btn-sm" href="{{ url_for('public.chapter_latest', chapter_id=cc.chapter.id) }}">阅读最新版</a>
+          {% if cc.latest %}
+            <span class="badge badge-current">最高可读 v{{ cc.latest.version_no }}{% if cc.latest.label %} · {{ cc.latest.label }}{% endif %}</span>
+            <a class="btn btn-primary btn-sm" href="{{ url_for('public.chapter_latest', chapter_id=cc.chapter.id) }}">阅读最高可读版</a>
+          {% else %}
+            <span class="badge badge-retracted">暂无可读版本</span>
+            <a class="btn btn-secondary btn-sm" href="{{ url_for('public.chapter_latest', chapter_id=cc.chapter.id) }}">查看提示</a>
           {% endif %}
           <span class="badge {% if cc.read_count > 0 %}badge-read{% else %}badge-unread{% endif %}">已读版本 {{ cc.read_count }}/{{ cc.versions|length }}</span>
         </div>
         <div class="version-line">
           版本：
           {% for v in cc.versions %}
-            <a href="{{ url_for('public.chapter_version', chapter_id=cc.chapter.id, version_id=v.id) }}">v{{ v.version_no }}{% if v.label %}（{{ v.label }}）{% endif %}</a>{% if not loop.last %} · {% endif %}
+            <a href="{{ url_for('public.chapter_version', chapter_id=cc.chapter.id, version_id=v.id) }}">v{{ v.version_no }}{% if v.label %}（{{ v.label }}）{% endif %}{% if v.retracted_at %}<span class="badge badge-retracted badge-inline">已撤下</span>{% endif %}</a>{% if not loop.last %} · {% endif %}
           {% endfor %}
         </div>
       </article>

@@ -258,3 +258,27 @@ table.data-table th { font-size: 12px; color: var(--locked); letter-spacing: 1px
   .card { padding: 18px; }
   .read-bar { position: static; }
 }
+
+/* ---------- 版本撤下 ---------- */
+.badge-retracted { background: #f6e3e0; color: #8a2f2b; border-color: #e3b7b0; }
+.badge-inline { padding: 0 7px; font-size: 11px; margin-left: 4px; }
+tr.row-retracted { background: #fdf6f4; }
+tr.row-retracted td { color: #8a6f6a; }
+
+.retract-banner {
+  margin: 16px 0;
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: #fbeeea;
+  border: 1px solid #ecc4bb;
+  color: #7a2b27;
+  font-size: 14.5px;
+  line-height: 1.75;
+}
+.retract-next {
+  margin: 22px 0 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}

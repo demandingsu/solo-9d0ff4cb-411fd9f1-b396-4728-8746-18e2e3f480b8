@@ -8,7 +8,7 @@
 </nav>
 
 <h1 class="page-title">{{ chapter.title }}</h1>
-<p class="page-sub">每次保存都会生成一个不可变的新版本行，并把「当前版本」指针切到新版；旧版本页面与已读登记不受影响。</p>
+<p class="page-sub">每次保存都会生成一个不可变的新版本行，并把「当前版本」指针切到新版；旧版本页面与已读登记不受影响。误发的版本可以<b>撤下</b>：撤下后原版本页与分享链接只显示撤下提示、章节 API 不再返回正文，章节入口与首页自动指向版本号最高的可读版本；读者撤下前已完成的登记仍算已读，迟到的登记会被退回，读者可在提示页撤销原记录。</p>
 
 <section class="card">
   <h2 style="margin-top:0; font-size:19px;">添加新版本（作者换版 / 编辑标注本版揭晓情节）</h2>
@@ -53,18 +53,40 @@
 
 <section class="card">
   <h2 style="margin-top:0; font-size:19px;">历史版本（{{ versions|length }}）</h2>
+  <p class="small muted" style="margin-top:-4px;">
+    撤下是软操作：版本行、原链接与读者已读记录都保留；撤下后正文停止下发，入口改指最高可读版本。
+    撤下与读者登记同时发生时，只有撤下生效前完成的登记算数。
+  </p>
   <table class="data-table">
-    <thead><tr><th>版本</th><th>标签/说明</th><th>揭晓情节</th><th>创建时间</th><th>页面</th></tr></thead>
+    <thead><tr><th>版本</th><th>标签/说明</th><th>揭晓情节</th><th>创建时间</th><th>页面</th><th>撤下操作</th></tr></thead>
     <tbody>
     {% for v in versions %}
-      <tr>
-        <td><strong>v{{ v.version_no }}</strong>{% if chapter.current_version_id == v.id %} <span class="badge badge-current">当前</span>{% endif %}</td>
+      <tr class="{{ 'row-retracted' if v.retracted_at }}">
+        <td>
+          <strong>v{{ v.version_no }}</strong>
+          {% if chapter.current_version_id == v.id and not v.retracted_at %} <span class="badge badge-current">当前</span>{% endif %}
+          {% if v.retracted_at %} <span class="badge badge-retracted">已撤下</span>{% endif %}
+        </td>
         <td>{{ v.label or '—' }}<br><span class="small muted">{{ v.change_note }}</span></td>
         <td>
           {% for p in plots %}{% if p.id in version_plots_map.get(v.id, []) %}<span class="tag-plot">{{ p.label }}</span>{% endif %}{% endfor %}
         </td>
         <td class="small">{{ v.created_at }}</td>
-        <td><a class="btn btn-secondary btn-sm" href="{{ url_for('public.chapter_version', chapter_id=chapter.id, version_id=v.id) }}" target="_blank">打开版本页</a></td>
+        <td>
+          <a class="btn btn-secondary btn-sm" href="{{ url_for('public.chapter_version', chapter_id=chapter.id, version_id=v.id) }}" target="_blank">
+            {% if v.retracted_at %}撤下提示页{% else %}打开版本页{% endif %}
+          </a>
+        </td>
+        <td>
+          {% if v.retracted_at %}
+            <span class="small muted">撤下于<br>{{ v.retracted_at }}</span>
+          {% else %}
+            <form method="post" action="{{ url_for('editor.retract_version', version_id=v.id) }}"
+                  onsubmit="return confirm('确定撤下 v{{ v.version_no }}{% if v.label %}（{{ v.label }}）{% endif %} 吗？\n\n撤下后：原版本页与分享链接只显示撤下提示，章节 API 不再返回正文；章节入口改指版本号最高的可读版本。\n读者撤下前已完成的登记保留，迟到的登记会被退回。');">
+              <button class="btn btn-danger-ghost btn-sm" type="submit">撤下此版本</button>
+            </form>
+          {% endif %}
+        </td>
       </tr>
     {% endfor %}
     </tbody>

@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import (
     Blueprint,
     abort,
+    flash,
     g,
     jsonify,
     redirect,
@@ -79,7 +80,7 @@ def index():
         chapter_cards = []
         for ch in chapters:
             versions = db.execute(
-                "SELECT id, version_no, label, title, created_at FROM chapter_versions "
+                "SELECT id, version_no, label, title, created_at, retracted_at FROM chapter_versions "
                 "WHERE chapter_id = ? ORDER BY version_no DESC",
                 (ch["id"],),
             ).fetchall()
@@ -90,8 +91,16 @@ def index():
                     "SELECT * FROM chapter_versions WHERE id = ?",
                     (ch["current_version_id"],),
                 ).fetchone()
+            # 首页入口以「版本号最高的可读（未撤下）版本」为准
+            latest = services.latest_readable_version(db, ch["id"])
             chapter_cards.append(
-                {"chapter": ch, "versions": versions, "current": current, "read_count": read_count}
+                {
+                    "chapter": ch,
+                    "versions": versions,
+                    "current": current,
+                    "latest": latest,
+                    "read_count": read_count,
+                }
             )
 
         characters = db.execute(
@@ -127,13 +136,17 @@ def index():
 def chapter_latest(chapter_id: int):
     db = get_db()
     ch = db.execute("SELECT * FROM chapters WHERE id = ?", (chapter_id,)).fetchone()
-    if ch is None or not ch["current_version_id"]:
+    if ch is None:
         abort(404)
+    # 章节入口永远指向版本号最高的可读版本；全部撤下时显示「暂无可读版本」
+    latest = services.latest_readable_version(db, chapter_id)
+    if latest is None:
+        return render_template("chapter_unavailable.html", chapter=ch), 200
     return redirect(
         url_for(
             "public.chapter_version",
             chapter_id=chapter_id,
-            version_id=ch["current_version_id"],
+            version_id=latest["id"],
         ),
         code=302,
     )
@@ -148,10 +161,31 @@ def chapter_version(chapter_id: int, version_id: int, shared: bool = False):
 
     reader_id = g.reader["id"]
     read_vids = services.read_version_ids(db, reader_id)
+
+    # 撤下版本：原 URL 与分享 URL 都保留，但只渲染撤下提示页（不输出正文/情节标注）
+    if cv["retracted_at"] is not None:
+        latest = services.latest_readable_version(db, chapter_id)
+        return render_template(
+            "chapter_withdrawn.html",
+            cv=cv,
+            is_read=version_id in read_vids,
+            latest=latest,
+            shared=shared,
+            share_url=url_for(
+                "public.share_chapter", version_id=version_id, _external=True
+            ),
+            canonical_url=url_for(
+                "public.chapter_version",
+                chapter_id=chapter_id,
+                version_id=version_id,
+                _external=True,
+            ),
+        )
+
     plots = services.version_plots(db, version_id)
     other_versions = db.execute(
         """
-        SELECT cv.id, cv.version_no, cv.label, cv.created_at,
+        SELECT cv.id, cv.version_no, cv.label, cv.created_at, cv.retracted_at,
                EXISTS(SELECT 1 FROM read_records rr
                       WHERE rr.chapter_version_id = cv.id AND rr.reader_id = ?) AS is_read
         FROM chapter_versions cv
@@ -215,6 +249,22 @@ def _change_read(version_id: int, mark: bool):
         else:
             changed = services.unmark_read(db, reader_id, version_id)
             action, flag = "unread", "removed"
+    except services.VersionRetracted:
+        # 撤下与登记撞车、且撤下先生效：登记被退回，不留已读记录
+        if wants_json():
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "version_retracted",
+                        "version_id": version_id,
+                        "message": "该版本已撤下，登记未生效",
+                    }
+                ),
+                410,
+            )
+        flash("该版本已被编辑撤下，来不及完成登记，请求已退回；请改读本章当前可读版本。", "error")
+        return redirect(default_target)
     except services.NotFound:
         if wants_json():
             return jsonify({"ok": False, "error": "version_not_found"}), 404
@@ -280,6 +330,21 @@ def api_version(version_id: int):
     cv = db.execute("SELECT * FROM chapter_versions WHERE id = ?", (version_id,)).fetchone()
     if cv is None:
         return jsonify({"ok": False, "error": "version_not_found"}), 404
+    if cv["retracted_at"] is not None:
+        # 撤下版本：API 不返回该版正文（410 Gone，响应体不含 body）
+        latest = services.latest_readable_version(db, cv["chapter_id"])
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "version_retracted",
+                    "version_id": version_id,
+                    "retracted_at": cv["retracted_at"],
+                    "latest_readable_version_id": latest["id"] if latest is not None else None,
+                }
+            ),
+            410,
+        )
     read_vids = services.read_version_ids(db, g.reader["id"])
     plots = services.version_plots(db, version_id)
     return jsonify(

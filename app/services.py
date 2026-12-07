@@ -24,6 +24,10 @@ class ValidationError(ValueError):
     """编辑提交的数据不合法。"""
 
 
+class VersionRetracted(Exception):
+    """章节版本已被编辑撤下：正文不再下发，也不能再登记已读。"""
+
+
 # ---------------------------------------------------------------- 进度推导
 
 def read_version_ids(db: sqlite3.Connection, reader_id: int) -> set[int]:
@@ -35,7 +39,11 @@ def read_version_ids(db: sqlite3.Connection, reader_id: int) -> set[int]:
 
 
 def known_plot_ids(db: sqlite3.Connection, reader_id: int) -> set[int]:
-    """该读者通过所有已读版本实际掌握的情节 id 并集。"""
+    """该读者通过所有已读版本实际掌握的情节 id 并集。
+
+    撤下版本不会删除其 read_records：读者撤下前已经读到的前情继续算数，
+    只有读者本人在撤下提示页撤销那条记录后，并集才会重算。
+    """
     rows = db.execute(
         """
         SELECT DISTINCT cvp.plot_id AS pid
@@ -50,19 +58,45 @@ def known_plot_ids(db: sqlite3.Connection, reader_id: int) -> set[int]:
 
 
 def mark_read(db: sqlite3.Connection, reader_id: int, version_id: int) -> bool:
-    """登记「实际打开的章节版本」已读。幂等；返回是否为新登记。"""
+    """登记「实际打开的章节版本」已读。幂等；返回是否为新登记。
+
+    撤下撞车语义（与 ``retract_version`` 靠 SQLite 写锁串行化）：
+    登记用一条 ``INSERT ... SELECT ... WHERE 版本仍可读`` 的条件语句完成，
+    判断与写入在同一条语句内原子生效——
+      * 若撤下事务先提交，条件不成立，插入 0 行并抛 ``VersionRetracted``，
+        来不及登记的请求被退回、不留已读记录；
+      * 若本条登记先拿到写锁并提交，撤下的 UPDATE 只能等登记完成后生效，
+        这条记录属于「撤下生效前完成登记」，照常算作已读。
+    """
     version = db.execute(
-        "SELECT 1 FROM chapter_versions WHERE id = ?", (version_id,)
+        "SELECT id, retracted_at FROM chapter_versions WHERE id = ?", (version_id,)
     ).fetchone()
     if version is None:
         raise NotFound(f"chapter version {version_id} not found")
+
     cur = db.execute(
-        "INSERT OR IGNORE INTO read_records (reader_id, chapter_version_id) "
-        "VALUES (?, ?)",
-        (reader_id, version_id),
+        """
+        INSERT OR IGNORE INTO read_records (reader_id, chapter_version_id)
+        SELECT ?, ?
+        WHERE EXISTS (
+            SELECT 1 FROM chapter_versions
+            WHERE id = ? AND retracted_at IS NULL
+        )
+        """,
+        (reader_id, version_id, version_id),
     )
     db.commit()
-    return cur.rowcount > 0
+    if cur.rowcount > 0:
+        return True
+
+    # rowcount == 0 有两种可能：唯一约束冲突（重复登记，幂等）或版本在
+    # 条件语句执行的瞬间已被撤下。重新读取状态以区分。
+    state = db.execute(
+        "SELECT retracted_at FROM chapter_versions WHERE id = ?", (version_id,)
+    ).fetchone()
+    if state is not None and state["retracted_at"] is not None:
+        raise VersionRetracted(f"chapter version {version_id} has been retracted")
+    return False
 
 
 def unmark_read(db: sqlite3.Connection, reader_id: int, version_id: int) -> bool:
@@ -108,6 +142,23 @@ def get_chapter_version(db: sqlite3.Connection, chapter_id: int, version_id: int
     ).fetchone()
 
 
+def latest_readable_version(db: sqlite3.Connection, chapter_id: int):
+    """该章版本号最高、且未撤下（正文仍可打开）的版本；一版都没有返回 None。
+
+    首页章节卡片与 ``/chapters/<cid>`` 章节入口都以它为准，而不是盲信
+    ``chapters.current_version_id`` 指针（撤下当前版时指针也会被同步重算）。
+    """
+    return db.execute(
+        """
+        SELECT * FROM chapter_versions
+        WHERE chapter_id = ? AND retracted_at IS NULL
+        ORDER BY version_no DESC, id DESC
+        LIMIT 1
+        """,
+        (chapter_id,),
+    ).fetchone()
+
+
 def version_plots(db: sqlite3.Connection, version_id: int):
     return db.execute(
         """
@@ -137,6 +188,7 @@ def plot_sources(db: sqlite3.Connection, plot_ids: Iterable[int]) -> list[dict[s
         JOIN chapter_versions cv ON cv.id = cvp.chapter_version_id
         JOIN chapters c ON c.id = cv.chapter_id
         WHERE pp.id IN ({placeholders})
+          AND cv.retracted_at IS NULL
         ORDER BY c.ord, cv.version_no, pp.id
         """,
         ids,
@@ -364,6 +416,54 @@ def add_chapter_version(
             (version_id, chapter_id),
         )
     return version_id
+
+
+def retract_version(db: sqlite3.Connection, version_id: int) -> dict[str, Any]:
+    """撤下一个误发的章节版本（软撤下）。
+
+    - 版本行、分享 URL、历史已读记录全部保留：原页面改为撤下提示页；
+    - 单事务内置 ``retracted_at``，并把章节当前指针重算为版本号最高的
+      仍可读版本；本章已无可读版本时指针置空（读者入口显示「暂无可读版本」）；
+    - 幂等：对已撤下版本重复调用不会改变撤下时间，只重算一次指针。
+
+    与 ``mark_read`` 的撞车串行化由 SQLite 写锁 + 条件 INSERT 保证，
+    详见 ``mark_read`` 的说明。
+    """
+    version = db.execute(
+        "SELECT * FROM chapter_versions WHERE id = ?", (version_id,)
+    ).fetchone()
+    if version is None:
+        raise NotFound(f"chapter version {version_id} not found")
+
+    chapter_id = version["chapter_id"]
+    already_retracted = version["retracted_at"] is not None
+
+    with db:  # 撤下标记 + 章节指针重算 原子提交
+        db.execute(
+            "UPDATE chapter_versions "
+            "SET retracted_at = COALESCE(retracted_at, datetime('now')) "
+            "WHERE id = ?",
+            (version_id,),
+        )
+        latest = latest_readable_version(db, chapter_id)
+        new_pointer = latest["id"] if latest is not None else None
+        db.execute(
+            "UPDATE chapters SET current_version_id = ? WHERE id = ?",
+            (new_pointer, chapter_id),
+        )
+
+    updated = db.execute(
+        "SELECT id, chapter_id, version_no, retracted_at FROM chapter_versions WHERE id = ?",
+        (version_id,),
+    ).fetchone()
+    return {
+        "version_id": version_id,
+        "chapter_id": chapter_id,
+        "version_no": updated["version_no"],
+        "retracted_at": updated["retracted_at"],
+        "already_retracted": already_retracted,
+        "new_current_version_id": new_pointer,
+    }
 
 
 def create_character(

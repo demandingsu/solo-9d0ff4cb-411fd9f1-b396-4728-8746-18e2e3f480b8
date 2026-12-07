@@ -12,6 +12,11 @@
   8. 小传改稿后正文与披露条件一同切换（新文本受新条件约束）
   9. 可选编辑密码开关
  10. 404 处理
+ 11. 版本撤下全链路：管理页撤下按钮、撤下提示页/分享页、API 不返回正文(410)、
+     章节入口与首页切换到最高可读版本、全部撤下显示「暂无可读版本」、
+     撤下后迟到登记被退回（JSON 410 / 表单 flash 302）、撤下前登记保留、
+     提示页撤销原记录后小传按剩余已读版本重算、前情提示只推荐可读版本、幂等撤下
+ 12. 撤下与登记并发撞车（多线程 + 独立 SQLite 连接）的线性化不变量
 
 运行：
   PYTHONPATH=/path/to/flask-libs python3 scripts/self_test.py
@@ -24,12 +29,13 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import create_app  # noqa: E402
+from app import create_app, services  # noqa: E402
 from app.seed import MARKERS  # noqa: E402
 
 results: list[tuple[str, bool, str]] = []
@@ -395,6 +401,375 @@ def main() -> int:
     r = tc.post("/editor/plots", json={"work_id": 1, "key": "bad", "label": "错 token"},
                 headers={"X-Editor-Token": "wrong"})
     check("错误 token 401", r.status_code == 401)
+
+    # ------------------------------------------------------------ 9. 撤下
+    section("9. 版本撤下：提示页 / API / 入口切换 / 登记撞车 / 撤销解锁")
+
+    # 专用情节 + 专用章节（两版都揭晓同一新情节 X，断言不受种子数据重叠干扰）
+    r = jpost(ed, "/editor/plots", {"work_id": work_id, "key": "retract-plot-x", "label": "撤下演示情节X"})
+    check("撤下测试：登记专用情节 X", r.status_code == 200 and r.get_json()["ok"], r.get_data(as_text=True)[:200])
+    rp = r.get_json()["id"]
+
+    r = jpost(ed, "/editor/chapters", {"work_id": work_id, "title": "撤下生命周期章", "slug": "retract-life"})
+    check("撤下测试：创建专用章节", r.status_code == 200 and r.get_json()["ok"], r.get_data(as_text=True)[:200])
+    rcid = r.get_json()["id"]
+
+    r = jpost(ed, f"/editor/chapters/{rcid}/versions", {
+        "label": "撤下章 v1 初版", "body": "RETRACT_LIFE_V1_BODY_MARKER 初版正文",
+        "change_note": "v1 首发", "plot_ids": [rp],
+    })
+    check("撤下测试：添加 v1", r.status_code == 200 and r.get_json()["ok"], r.get_data(as_text=True)[:200])
+    rlv1 = r.get_json()["version_id"]
+
+    r = jpost(ed, f"/editor/chapters/{rcid}/versions", {
+        "label": "撤下章 v2 误发版", "body": "RETRACT_LIFE_V2_BODY_MARKER 误发正文",
+        "change_note": "v2 误发，待撤下", "plot_ids": [rp],
+    })
+    check("撤下测试：添加 v2（版本号最高、为当前指针）",
+          r.status_code == 200 and r.get_json()["ok"], r.get_data(as_text=True)[:200])
+    rlv2 = r.get_json()["version_id"]
+    check("建版后章节指针指向 v2",
+          con.execute("SELECT current_version_id FROM chapters WHERE id=?", (rcid,)).fetchone()[0] == rlv2)
+
+    # 撤下前：版本管理页每个可读版本都有撤下表单（含确认提示）
+    r = ed.get(f"/editor/chapters/{rcid}")
+    eh_pre = r.get_data(as_text=True)
+    check("撤下前版本管理页 200，v2 行有撤下表单 action、按钮与二次确认",
+          r.status_code == 200
+          and f"/editor/chapters/versions/{rlv2}/retract" in eh_pre
+          and "撤下此版本" in eh_pre and "确定撤下" in eh_pre,
+          f"status={r.status_code}")
+
+    # 专用角色：第 2 段需要情节 X
+    r = jpost(ed, "/editor/characters",
+              {"work_id": work_id, "name": "撤下解锁角色", "slug": "retract-char"})
+    check("撤下测试：创建专用角色", r.status_code == 200 and r.get_json()["ok"])
+    rchar = r.get_json()["id"]
+    r = jpost(ed, f"/editor/characters/{rchar}/bio", {
+        "note": "撤下测试小传",
+        "paragraphs": [
+            {"body": "RETRACT_CHAR_P0_OPEN_MARKER 无条件首段", "requirement_plot_ids": []},
+            {"body": "RETRACT_CHAR_P1_X_MARKER 需要撤下演示情节X", "requirement_plot_ids": [rp]},
+        ],
+    })
+    check("撤下测试：保存专用小传 v1", r.status_code == 200 and r.get_json()["revision_no"] == 1)
+
+    # 读者 A：撤下前登记 v1（撤下后仍可读的版本）
+    ra = app.test_client()
+    r = ra.post(f"/chapters/versions/{rlv1}/read", json={})
+    check("读者A 撤下前登记 v1 成功 created=true",
+          r.status_code == 200 and r.get_json()["created"] is True, r.get_data(as_text=True)[:200])
+    va = bio_json(ra, "retract-char")
+    check("读者A 读 v1（揭晓 X）后小传开放 2 段",
+          va["visible_count"] == 2 and "RETRACT_CHAR_P1_X_MARKER" in (va["paragraphs"][1]["body"] or ""),
+          f"visible={va['visible_count']}")
+
+    # 读者 B：撤下前登记 v2（即将被撤下的当前最高版）——撞车中“先完成登记”的一方
+    rb = app.test_client()
+    r = rb.post(f"/chapters/versions/{rlv2}/read", json={})
+    check("读者B 撤下前登记 v2 成功",
+          r.status_code == 200 and r.get_json()["created"] is True)
+    vb_before = bio_json(rb, "retract-char")
+    check("读者B 登记 v2 后小传开放 2 段（撤下生效前的登记算数）", vb_before["visible_count"] == 2)
+
+    # 编辑在版本管理页撤下 v2（JSON 端点，与页面表单同一服务函数）
+    r = jpost(ed, f"/editor/chapters/versions/{rlv2}/retract", {})
+    rj = r.get_json()
+    check("编辑撤下 v2 返回 200 ok", r.status_code == 200 and rj.get("ok") is True and rj.get("version_id") == rlv2,
+          r.get_data(as_text=True)[:200])
+    check("撤下结果带 retracted_at 且章节指针回落到最高可读 v1",
+          bool(rj.get("retracted_at")) and rj.get("new_current_version_id") == rlv1, str(rj))
+    check("DB：v2 retracted_at 已写入",
+          con.execute("SELECT retracted_at FROM chapter_versions WHERE id=?", (rlv2,)).fetchone()[0] is not None)
+    check("DB：章节 current_version_id 已切到 v1",
+          con.execute("SELECT current_version_id FROM chapters WHERE id=?", (rcid,)).fetchone()[0] == rlv1)
+    check("DB：v1 仍未撤下",
+          con.execute("SELECT retracted_at FROM chapter_versions WHERE id=?", (rlv1,)).fetchone()[0] is None)
+
+    # 版本管理页本身：撤下后 v2 行变为状态展示（表单移除），v1 仍有撤下按钮
+    r = ed.get(f"/editor/chapters/{rcid}")
+    eh = r.get_data(as_text=True)
+    check("撤下后管理页 200，v2 撤下表单已替换为已撤下状态",
+          r.status_code == 200 and f"/editor/chapters/versions/{rlv2}/retract" not in eh
+          and "已撤下" in eh)
+    check("撤下后管理页 v1（仍可读）保留撤下操作",
+          f"/editor/chapters/versions/{rlv1}/retract" in eh and "撤下此版本" in eh)
+
+    # 章节入口切换：/chapters/<cid> 302 到版本号最高的可读版本 v1
+    r = ra.get(f"/chapters/{rcid}")
+    check("撤下当前最高 v2 后章节入口 302 到最高可读 v1",
+          r.status_code == 302 and r.headers["Location"].endswith(f"/versions/{rlv1}"),
+          r.headers.get("Location", ""))
+    r = ra.get(f"/chapters/{rcid}", follow_redirects=True)
+    h_entry = r.get_data(as_text=True)
+    check("跟随章节入口到达 v1 正文页（200、当前版本 v1、正文在）",
+          r.status_code == 200 and "当前版本 v1" in h_entry and "RETRACT_LIFE_V1_BODY_MARKER" in h_entry)
+
+    # 首页：章节入口在、版本列表对撤下版打标
+    home = ra.get("/").get_data(as_text=True)
+    check("首页含该章章节入口", f"/chapters/{rcid}" in home)
+    check("首页版本列表保留 v2 链接并标「已撤下」",
+          f"/chapters/{rcid}/versions/{rlv2}" in home and "已撤下" in home)
+
+    # 章节 API：撤下版 410 且响应中没有正文
+    r = ra.get(f"/api/chapters/versions/{rlv2}")
+    check("撤下版章节 API 返回 410 version_retracted",
+          r.status_code == 410 and r.get_json().get("error") == "version_retracted",
+          r.get_data(as_text=True)[:200])
+    check("撤下版 API 响应体不含 v2 正文标记", b"RETRACT_LIFE_V2_BODY_MARKER" not in r.data)
+    r = ra.get(f"/api/chapters/versions/{rlv1}")
+    check("可读 v1 的 API 仍 200 且返回正文",
+          r.status_code == 200 and "RETRACT_LIFE_V1_BODY_MARKER" in r.get_json()["version"]["body"])
+
+    # 原版本页与分享链接：200 撤下提示，无正文
+    for label, url in (("原版本页", f"/chapters/{rcid}/versions/{rlv2}"),
+                       ("分享链接", f"/share/chapter/{rlv2}")):
+        r = ra.get(url)
+        h = r.get_data(as_text=True)
+        check(f"{label}撤下后 200 并显示撤下提示",
+              r.status_code == 200 and "该章节版本已被编辑撤下" in h, f"status={r.status_code}")
+        check(f"{label}不输出被撤版本正文", "RETRACT_LIFE_V2_BODY_MARKER" not in h)
+    share_h = ra.get(f"/share/chapter/{rlv2}").get_data(as_text=True)
+    check("分享撤下页保留「按打开者进度判断」提示", "你通过分享链接打开本页" in share_h)
+
+    # 撤下后迟到的 JSON 登记：410 退回，不留记录
+    rc3 = app.test_client()
+    r = rc3.post(f"/chapters/versions/{rlv2}/read", json={})
+    check("撤下后新登记（JSON）返回 410 version_retracted",
+          r.status_code == 410 and r.get_json().get("error") == "version_retracted", r.get_data(as_text=True)[:160])
+    prog3 = rc3.get("/api/progress").get_json()
+    check("被退回的登记不产生已读版本与情节",
+          prog3["read_version_ids"] == [] and prog3["known_plot_ids"] == [], str(prog3))
+    n_v2 = con.execute("SELECT COUNT(*) AS n FROM read_records WHERE chapter_version_id=?",
+                       (rlv2,)).fetchone()["n"]
+    check("SQLite 中 v2 仍只有撤下前读者B 的 1 条记录（退回未落库）", n_v2 == 1, f"n={n_v2}")
+
+    # 迟到的表单登记（旧页面残留按钮场景）：302 回提示页 + flash 退回，同样不落库
+    rc3b = app.test_client()
+    r = rc3b.post(f"/chapters/versions/{rlv2}/read",
+                  data={"next": f"/chapters/{rcid}/versions/{rlv2}"})
+    check("表单迟到登记返回 302 回撤下提示页",
+          r.status_code == 302 and r.headers["Location"].endswith(f"/chapters/{rcid}/versions/{rlv2}"),
+          r.headers.get("Location", ""))
+    h_reject = rc3b.get(f"/chapters/{rcid}/versions/{rlv2}").get_data(as_text=True)
+    check("退回后提示页显示错误提示", "来不及完成登记" in h_reject)
+    n_v2b = con.execute("SELECT COUNT(*) AS n FROM read_records WHERE chapter_version_id=?",
+                        (rlv2,)).fetchone()["n"]
+    check("表单退回同样不落库（v2 记录数仍为 1）", n_v2b == 1, f"n={n_v2b}")
+    check("无记录读者的撤下页不渲染本版「标记已读」表单",
+          f'/chapters/versions/{rlv2}/read"' not in h_reject)
+
+    # 读者 B：撤下前的登记与已获情节保留，小传仍按保留的记录解锁
+    prog_b = rb.get("/api/progress").get_json()
+    check("读者B 撤下后仍保留 v2 已读记录", rlv2 in prog_b["read_version_ids"], str(prog_b["read_version_ids"]))
+    check("读者B 已掌握情节 X 仍在并集（保留读者已经读到的前情）",
+          rp in prog_b["known_plot_ids"], str(prog_b["known_plot_ids"]))
+    vb_after = bio_json(rb, "retract-char")
+    check("撤下后读者B 小传仍开放 2 段（前情保留）",
+          vb_after["visible_count"] == 2 and "RETRACT_CHAR_P1_X_MARKER" in (vb_after["paragraphs"][1]["body"] or ""))
+    hb_notice = rb.get(f"/chapters/{rcid}/versions/{rlv2}").get_data(as_text=True)
+    check("读者B 的撤下提示页提供「撤销原记录」按钮与端点",
+          f'/chapters/versions/{rlv2}/unread' in hb_notice and "撤销我对本版本的已读记录" in hb_notice)
+
+    # 前情提示只推荐还能打开正文的版本：全新读者的锁定卡只给 v1，不给已撤下 v2
+    rc4 = app.test_client()
+    h4 = rc4.get("/characters/retract-char").get_data(as_text=True)
+    check("锁定卡前情出处推荐可读 v1", f"/chapters/{rcid}/versions/{rlv1}" in h4)
+    check("锁定卡前情出处不推荐已撤下 v2", f"/chapters/{rcid}/versions/{rlv2}" not in h4)
+    v4 = bio_json(rc4, "retract-char")
+    check("全新读者小传仅 1 段，截断段缺失情节恰为 X",
+          v4["visible_count"] == 1 and v4["paragraphs"][1]["missing_plot_ids"] == [rp],
+          json.dumps(v4["paragraphs"][1], ensure_ascii=False)[:200])
+
+    # 读者 B 在提示页撤销原记录：并集重算，小传按剩余已读版本（无）退回
+    r = rb.post(f"/chapters/versions/{rlv2}/unread", json={})
+    ub = r.get_json()
+    check("读者B 撤销 v2 原记录 removed=true", r.status_code == 200 and ub.get("removed") is True)
+    check("撤销后读者B 已读版本为空、情节并集不含 X",
+          ub["read_version_ids"] == [] and ub["known_plot_ids"] == [], str(ub))
+    vb_rev = bio_json(rb, "retract-char")
+    check("撤销原记录后读者B 小传退回仅首段、P1 正文不下发",
+          vb_rev["visible_count"] == 1 and "RETRACT_CHAR_P1_X_MARKER" not in (vb_rev["paragraphs"][1]["body"] or ""))
+    check("撤销后读者B 小传 HTML 不含 P1 标记",
+          "RETRACT_CHAR_P1_X_MARKER" not in rb.get("/characters/retract-char").get_data(as_text=True))
+
+    # 读者 A 凭剩余的可读 v1 仍解锁——撤销只影响本人记录
+    va2 = bio_json(ra, "retract-char")
+    check("读者A 凭剩余已读 v1 仍开放 2 段（小传按剩余已读版本解锁）",
+          va2["visible_count"] == 2 and "RETRACT_CHAR_P1_X_MARKER" in (va2["paragraphs"][1]["body"] or ""))
+
+    # 撤下 v1：本章一版都不剩 → 章节入口与首页显示「暂无可读版本」
+    r = jpost(ed, f"/editor/chapters/versions/{rlv1}/retract", {})
+    rj1 = r.get_json()
+    check("撤下 v1 成功且章节指针置空",
+          r.status_code == 200 and rj1.get("ok") is True and rj1.get("new_current_version_id") is None, str(rj1))
+    check("DB：全部撤下后章节 current_version_id 为 NULL",
+          con.execute("SELECT current_version_id FROM chapters WHERE id=?", (rcid,)).fetchone()[0] is None)
+    r = ra.get(f"/chapters/{rcid}")
+    check("全部撤下后章节入口 200 并显示「暂无可读版本」",
+          r.status_code == 200 and "暂无可读版本" in r.get_data(as_text=True))
+    home2 = ra.get("/").get_data(as_text=True)
+    check("首页对应章节显示「暂无可读版本」", "暂无可读版本" in home2)
+
+    # 幂等：重复撤下 v2 返回 already_retracted 且撤下时间不变
+    t_before = con.execute("SELECT retracted_at FROM chapter_versions WHERE id=?", (rlv2,)).fetchone()[0]
+    r = jpost(ed, f"/editor/chapters/versions/{rlv2}/retract", {})
+    t_after = con.execute("SELECT retracted_at FROM chapter_versions WHERE id=?", (rlv2,)).fetchone()[0]
+    check("重复撤下幂等（200、already_retracted、时间不变）",
+          r.status_code == 200 and r.get_json().get("already_retracted") is True and t_before == t_after)
+
+    # 读者 A 的 v1 记录在全章撤下后仍保留（前情不丢），并可在提示页表单撤销
+    ha1 = ra.get(f"/chapters/{rcid}/versions/{rlv1}").get_data(as_text=True)
+    check("读者A 在 v1 撤下提示页仍看到撤销原记录入口",
+          f'/chapters/versions/{rlv1}/unread' in ha1 and "撤销我对本版本的已读记录" in ha1)
+    va_keep = bio_json(ra, "retract-char")
+    check("全部版本撤下后读者A 的记录仍支撑小传 2 段（保留已读前情）", va_keep["visible_count"] == 2)
+    r = ra.post(f"/chapters/versions/{rlv1}/unread",
+                data={"next": f"/chapters/{rcid}/versions/{rlv1}"})
+    check("读者A 表单撤销 v1 返回 302 回提示页",
+          r.status_code == 302 and r.headers["Location"].endswith(f"/chapters/{rcid}/versions/{rlv1}"),
+          r.headers.get("Location", ""))
+    va_final = bio_json(ra, "retract-char")
+    check("读者A 撤销最后一条原记录后小传退回仅首段", va_final["visible_count"] == 1)
+
+    # 分享链接的撤下提示页同样是「提示页」：读者可在该页撤销原记录，
+    # 表单 next 指向 /share/...，撤销后回到分享提示页且进度清空。
+    r = jpost(ed, f"/editor/chapters/{rcid}/versions", {
+        "label": "撤下章 v3 追加版", "body": "RETRACT_LIFE_V3_BODY_MARKER 追加正文", "plot_ids": [rp],
+    })
+    rlv3 = r.get_json()["version_id"]
+    check("全部撤下后追加 v3 可重新成为可读当前版（指针恢复）",
+          r.status_code == 200 and con.execute(
+              "SELECT current_version_id FROM chapters WHERE id=?", (rcid,)).fetchone()[0] == rlv3)
+    rsh = app.test_client()
+    r = rsh.post(f"/chapters/versions/{rlv3}/read", json={})
+    check("分享页撤销场景：读者先登记 v3", r.status_code == 200 and r.get_json()["created"] is True)
+    r = jpost(ed, f"/editor/chapters/versions/{rlv3}/retract", {})
+    check("分享页撤销场景：编辑随后撤下 v3", r.status_code == 200 and r.get_json()["ok"])
+    h_share_notice = rsh.get(f"/share/chapter/{rlv3}").get_data(as_text=True)
+    check("读者在分享撤下提示页看到撤销原记录入口",
+          f'/chapters/versions/{rlv3}/unread' in h_share_notice and "撤销我对本版本的已读记录" in h_share_notice)
+    r = rsh.post(f"/chapters/versions/{rlv3}/unread",
+                 data={"next": f"/share/chapter/{rlv3}"})
+    check("在分享提示页表单撤销返回 302 回分享提示页",
+          r.status_code == 302 and r.headers["Location"].endswith(f"/share/chapter/{rlv3}"),
+          r.headers.get("Location", ""))
+    prog_sh = rsh.get("/api/progress").get_json()
+    check("分享页撤销后该读者进度清空",
+          prog_sh["read_version_ids"] == [] and prog_sh["known_plot_ids"] == [], str(prog_sh))
+
+    # 编辑鉴权开关下，撤下端点同样受保护
+    ac0 = app2.test_client()
+    r = ac0.post("/editor/chapters/versions/1/retract", json={})
+    check("开启 EDITOR_PASSWORD 时未登录撤下请求 401",
+          r.status_code == 401 and r.get_json().get("error") == "unauthorized", r.get_data(as_text=True)[:160])
+
+    # ------------------------------------------------------------ 10. 并发撞车
+    section("10. 撤下与登记并发撞车（多线程 + 独立 SQLite 连接）")
+    race_con = sqlite3.connect(db_path, timeout=15)
+    race_con.row_factory = sqlite3.Row
+    race_con.execute("PRAGMA busy_timeout=15000")
+    race_cid = services.create_chapter(race_con, work_id, title="并发撞车章", slug="race-collision")
+    race_vids = []
+    for i in range(16):
+        vid = services.add_chapter_version(
+            race_con, race_cid,
+            body=f"RACE_BODY_{i}_MARKER 并发版本正文", label=f"race v{i + 1}", plot_ids=[rp],
+        )
+        race_vids.append(vid)
+    race_rid = race_con.execute(
+        "INSERT INTO readers (cookie_id) VALUES (?)", ("race-reader-" + os.urandom(6).hex(),)
+    ).lastrowid
+    race_con.commit()
+
+    outcomes = {"mark_won": 0, "retract_won": 0}
+    violations: list[str] = []
+
+    def race_one(vid: int) -> None:
+        barrier = threading.Barrier(2)
+        mark_result: dict = {}
+        retract_result: dict = {}
+
+        def do_mark() -> None:
+            mcon = sqlite3.connect(db_path, timeout=15)
+            mcon.row_factory = sqlite3.Row
+            mcon.execute("PRAGMA busy_timeout=15000")
+            try:
+                barrier.wait()
+                try:
+                    services.mark_read(mcon, race_rid, vid)
+                    mark_result["outcome"] = "ok"
+                except services.VersionRetracted:
+                    mark_result["outcome"] = "retracted"
+                except Exception as exc:  # noqa: BLE001
+                    mark_result["outcome"] = "error"
+                    mark_result["error"] = repr(exc)
+            finally:
+                mcon.close()
+
+        def do_retract() -> None:
+            rcon = sqlite3.connect(db_path, timeout=15)
+            rcon.row_factory = sqlite3.Row
+            rcon.execute("PRAGMA busy_timeout=15000")
+            try:
+                barrier.wait()
+                try:
+                    services.retract_version(rcon, vid)
+                    retract_result["outcome"] = "ok"
+                except Exception as exc:  # noqa: BLE001
+                    retract_result["outcome"] = "error"
+                    retract_result["error"] = repr(exc)
+            finally:
+                rcon.close()
+
+        t1 = threading.Thread(target=do_mark)
+        t2 = threading.Thread(target=do_retract)
+        t1.start()
+        t2.start()
+        t1.join(30)
+        t2.join(30)
+
+        rr = race_con.execute(
+            "SELECT 1 FROM read_records WHERE reader_id=? AND chapter_version_id=?",
+            (race_rid, vid),
+        ).fetchone()
+        ret_at = race_con.execute(
+            "SELECT retracted_at FROM chapter_versions WHERE id=?", (vid,)
+        ).fetchone()["retracted_at"]
+
+        if mark_result.get("outcome") == "retracted":
+            outcomes["retract_won"] += 1
+            if rr is not None:
+                violations.append(f"vid={vid}: 登记被退回但 read_records 仍有行")
+        elif mark_result.get("outcome") == "ok":
+            outcomes["mark_won"] += 1
+            if rr is None:
+                violations.append(f"vid={vid}: 登记成功但 read_records 无行")
+        else:
+            violations.append(f"vid={vid}: mark 异常 {mark_result}")
+        if retract_result.get("outcome") != "ok" or ret_at is None:
+            violations.append(f"vid={vid}: 撤下未生效 {retract_result} ret_at={ret_at}")
+
+    for vid in race_vids:
+        race_one(vid)
+
+    check("16 组并发撞车全部满足线性化不变量（退回必无记录 / 成功必有记录 / 撤下必生效）",
+          not violations, "; ".join(violations[:5]))
+    print(f"    撞车顺序统计：撤下先生效、登记被退回 {outcomes['retract_won']} 次；"
+          f"登记先完成、记录保留 {outcomes['mark_won']} 次")
+
+    extra_conn = sqlite3.connect(db_path, timeout=15)
+    extra_conn.row_factory = sqlite3.Row
+    rejected_after = 0
+    for vid in race_vids:
+        try:
+            services.mark_read(extra_conn, race_rid, vid)
+        except services.VersionRetracted:
+            rejected_after += 1
+    extra_conn.close()
+    check("16 个版本全部撤下后补登记均被 VersionRetracted 退回", rejected_after == 16,
+          f"rejected={rejected_after}")
+    race_con.close()
 
     con.close()
 
